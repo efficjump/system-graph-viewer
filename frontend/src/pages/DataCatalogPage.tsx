@@ -7,11 +7,13 @@ import {
   Link2,
   Search,
   ShieldAlert,
+  Sparkles,
   Table2,
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { GraphCanvas } from '../components/GraphCanvas'
 import {
   Badge,
@@ -291,6 +293,13 @@ function DataCatalogContent() {
                 <span><strong>{selectedTable.readBy}</strong><small>읽기 경로</small></span>
                 <span><strong>{selectedTable.writtenBy}</strong><small>쓰기 경로</small></span>
               </div>
+              <Link
+                className="button button--secondary table-detail__query-link"
+                to={`/queries?table=${encodeURIComponent(selectedTable.id)}`}
+              >
+                <Sparkles size={15} />
+                이 테이블로 쿼리 만들기
+              </Link>
               <div className="detail-section">
                 <div className="detail-section__title"><strong>컬럼</strong><span>{selectedTable.columns.length}</span></div>
                 <div className="column-list">

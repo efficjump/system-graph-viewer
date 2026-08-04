@@ -26,6 +26,7 @@ import io.systemgraph.viewer.service.NodePresentationFactory.DataAccess;
 import io.systemgraph.viewer.service.NodePresentationFactory.FeatureContext;
 import io.systemgraph.viewer.service.NodePresentationFactory.NodePresentation;
 import io.systemgraph.viewer.service.SensitiveColumnClassifier;
+import io.systemgraph.viewer.service.TableIdentity;
 import io.systemgraph.viewer.config.SensitiveDataProperties;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -117,7 +118,7 @@ public class WorkspaceViewFactory {
                 .map(node -> nodeView(node, nodePresentations.get(node.id())))
                 .toList();
         List<EdgeView> edges = projection.edges().stream().map(this::edgeView).toList();
-        Map<String, String> tableIds = tableIds(snapshot.nodes(), snapshot.tables());
+        Map<String, String> tableIds = TableIdentity.ids(snapshot.nodes(), snapshot.tables());
         Map<String, GraphNode> nodeIndex = snapshot.nodes().stream()
                 .collect(java.util.stream.Collectors.toMap(
                         GraphNode::id,
@@ -300,8 +301,7 @@ public class WorkspaceViewFactory {
             Map<String, GraphNode> nodeIndex,
             List<GraphEdge> edges
     ) {
-        String key = tableKey(table.schema(), table.name());
-        String id = tableIds.getOrDefault(key, "table:" + key);
+        String id = TableIdentity.id(table, tableIds);
         int reads = 0;
         int writes = 0;
         for (GraphEdge edge : edges) {
@@ -360,8 +360,8 @@ public class WorkspaceViewFactory {
         Map<String, TableRelationView> result = new LinkedHashMap<>();
         for (TableInfo table : tables) {
             for (RelationInfo relation : table.relations()) {
-                String source = resolveRelationTableId(table.schema(), relation.sourceTable(), tableIds);
-                String target = resolveRelationTableId(table.schema(), relation.targetTable(), tableIds);
+                String source = TableIdentity.resolve(table.schema(), relation.sourceTable(), tableIds);
+                String target = TableIdentity.resolve(table.schema(), relation.targetTable(), tableIds);
                 String groupingKey = relation.constraintName() == null
                         ? relation.sourceColumn() + ":" + relation.targetColumn()
                         : "constraint:" + relation.constraintName();
@@ -381,22 +381,6 @@ public class WorkspaceViewFactory {
             }
         }
         return List.copyOf(result.values());
-    }
-
-    private String resolveRelationTableId(
-            String owningSchema,
-            String relationTable,
-            Map<String, String> tableIds
-    ) {
-        String normalized = relationTable.toLowerCase(Locale.ROOT);
-        if (normalized.contains(".")) {
-            return tableIds.getOrDefault(normalized, "table:" + normalized);
-        }
-        String scoped = tableKey(owningSchema, relationTable);
-        return tableIds.getOrDefault(
-                scoped,
-                tableIds.getOrDefault(normalized, "table:" + scoped)
-        );
     }
 
     private TableRelationView mergeTableRelation(TableRelationView first, TableRelationView second) {
@@ -626,30 +610,6 @@ public class WorkspaceViewFactory {
                         coverage.tablesDetected(), 0, "개", "감지된 항목 수", false
                 )
         );
-    }
-
-    private Map<String, String> tableIds(List<GraphNode> nodes, List<TableInfo> tables) {
-        Map<String, String> result = new LinkedHashMap<>();
-        for (GraphNode node : nodes) {
-            if (!TABLE.equals(node.type())) {
-                continue;
-            }
-            String qualified = node.qualifiedName() == null ? node.label() : node.qualifiedName();
-            result.put(qualified.toLowerCase(Locale.ROOT), node.id());
-            result.put(node.label().toLowerCase(Locale.ROOT), node.id());
-        }
-        for (TableInfo table : tables) {
-            String key = tableKey(table.schema(), table.name());
-            result.putIfAbsent(key, result.getOrDefault(table.name().toLowerCase(Locale.ROOT), "table:" + key));
-        }
-        return result;
-    }
-
-    private String tableKey(String schema, String table) {
-        if (schema == null || schema.isBlank()) {
-            return table.toLowerCase(Locale.ROOT);
-        }
-        return schema.toLowerCase(Locale.ROOT) + "." + table.toLowerCase(Locale.ROOT);
     }
 
     private List<EvidenceView> evidenceViews(String owner, List<Evidence> evidence, String detector) {

@@ -9,6 +9,7 @@ const FlowsPage = lazy(() => import('./pages/FlowsPage').then((module) => ({ def
 const InsightsPage = lazy(() => import('./pages/InsightsPage').then((module) => ({ default: module.InsightsPage })))
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then((module) => ({ default: module.OverviewPage })))
 const ProjectsPage = lazy(() => import('./pages/ProjectsPage').then((module) => ({ default: module.ProjectsPage })))
+const QueryStudioPage = lazy(() => import('./pages/QueryStudioPage').then((module) => ({ default: module.QueryStudioPage })))
 const SystemGraphPage = lazy(() => import('./pages/SystemGraphPage').then((module) => ({ default: module.SystemGraphPage })))
 const WorkspacePage = lazy(() => import('./pages/WorkspacePage').then((module) => ({ default: module.WorkspacePage })))
 
@@ -23,6 +24,7 @@ export default function App() {
           <Route path="/overview" element={<OverviewPage />} />
           <Route path="/graph" element={<SystemGraphPage />} />
           <Route path="/catalog" element={<DataCatalogPage />} />
+          <Route path="/queries" element={<QueryStudioPage />} />
           <Route path="/flows" element={<FlowsPage />} />
           <Route path="/insights" element={<InsightsPage />} />
           <Route path="/analyses" element={<AnalysesPage />} />

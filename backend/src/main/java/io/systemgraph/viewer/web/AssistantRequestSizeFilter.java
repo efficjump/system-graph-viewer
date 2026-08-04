@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
 @Order(Ordered.HIGHEST_PRECEDENCE + 20)
 public class AssistantRequestSizeFilter extends OncePerRequestFilter {
     private static final Pattern MODEL_REQUEST_PATH = Pattern.compile(
-            "^/api/projects/[^/]+/(?:assistant/questions|flows/(?:search|explanation))/?$"
+            "^/api/projects/[^/]+/(?:assistant/questions|flows/(?:search|explanation)|queries/generate)/?$"
     );
 
     private final AssistantProperties properties;

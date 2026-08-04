@@ -8,9 +8,11 @@ import type {
   Derivation,
   FlowExplanation,
   FlowSearchResponse,
+  GeneratedQuery,
   GraphQueryResult,
   Project,
   ProjectCreateInput,
+  QueryGenerationInput,
   RuntimeEvidenceBatch,
   RuntimeIngestResult,
   SourceBrowserRoot,
@@ -314,10 +316,10 @@ export const systemGraphApi = {
     return unwrap(payload)
   },
 
-  async getAssistantStatus(): Promise<AssistantStatus> {
+  async getAssistantStatus(signal?: AbortSignal): Promise<AssistantStatus> {
     const payload = await request<AssistantStatus | DataEnvelope<AssistantStatus>>(
       '/assistant/status',
-      undefined,
+      { signal },
       ASSISTANT_STATUS_TIMEOUT_MS,
     )
     return unwrap(payload)
@@ -336,6 +338,23 @@ export const systemGraphApi = {
         signal,
       },
       120_000,
+    )
+    return unwrap(payload)
+  },
+
+  async generateQuery(
+    projectId: string,
+    input: QueryGenerationInput,
+    signal?: AbortSignal,
+  ): Promise<GeneratedQuery> {
+    const payload = await request<GeneratedQuery | DataEnvelope<GeneratedQuery>>(
+      `/projects/${encodeURIComponent(projectId)}/queries/generate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+        signal,
+      },
+      150_000,
     )
     return unwrap(payload)
   },

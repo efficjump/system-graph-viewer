@@ -424,6 +424,46 @@ export interface AssistantAnswer {
   sources: AssistantSource[]
 }
 
+export type QueryGenerationMode = 'READ_ONLY' | 'ALLOW_MUTATION'
+
+export interface QueryGenerationInput {
+  request: string
+  tableIds: EntityId[]
+  mode: QueryGenerationMode
+  language?: string
+}
+
+export interface QueryParameter {
+  name: string
+  dataType?: string
+  description?: string
+}
+
+export interface QueryTableReference {
+  tableId: EntityId
+  schema?: string
+  name: string
+  alias?: string
+  columns: string[]
+}
+
+export interface GeneratedQuery {
+  id: string
+  configured: boolean
+  generated: boolean
+  model?: string
+  dialect?: string
+  statementType?: string
+  readOnly: boolean
+  sql?: string
+  summary?: string
+  parameters: QueryParameter[]
+  tables: QueryTableReference[]
+  assumptions: string[]
+  warnings: string[]
+  message?: string
+}
+
 export interface DataEnvelope<T> {
   data: T
   generatedAt?: string

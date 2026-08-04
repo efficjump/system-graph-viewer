@@ -53,10 +53,33 @@ class AssistantRequestSizeFilterTest {
         assertThat(observed).hasValue(body);
     }
 
+    @Test
+    void appliesTheSameLimitToQueryGenerationRequests() throws Exception {
+        AssistantRequestSizeFilter filter = new AssistantRequestSizeFilter(
+                properties(64),
+                new ObjectMapper()
+        );
+        MockHttpServletRequest request = request(
+                "/api/projects/project-1/queries/generate",
+                "x".repeat(65)
+        );
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilter(request, response, (ignoredRequest, ignoredResponse) -> {
+            throw new AssertionError("The oversized request must not reach the controller.");
+        });
+
+        assertThat(response.getStatus()).isEqualTo(413);
+    }
+
     private MockHttpServletRequest request(String body) {
+        return request("/api/projects/project-1/assistant/questions", body);
+    }
+
+    private MockHttpServletRequest request(String path, String body) {
         MockHttpServletRequest request = new MockHttpServletRequest(
                 "POST",
-                "/api/projects/project-1/assistant/questions"
+                path
         );
         request.setContentType("application/json");
         request.setContent(body.getBytes(StandardCharsets.UTF_8));

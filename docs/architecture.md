@@ -190,8 +190,9 @@ The API surface is local and non-cacheable:
 
 - `POST /api/projects/{projectId}/flows/search`
 - `POST /api/projects/{projectId}/flows/explanation`
+- `POST /api/projects/{projectId}/queries/generate`
 
-Both endpoints share the assistant request-size filter, local endpoint
+These endpoints share the assistant request-size filter, local endpoint
 allowlist, direct no-proxy transport, response budgets, and concurrency slots.
 
 ## Local assistant
@@ -225,6 +226,28 @@ transported as explanation; `[source N]` references are checked against the
 exact supplied context before an answer is marked grounded, and separately
 returned source records remain the trusted, clickable grounding surface in the
 UI.
+
+### Schema-grounded query generation
+
+Query generation is a review surface over the latest analysis snapshot, not a
+database client. The backend ranks schema context from explicit table
+selection, request terms, relationship neighbors, keys, and configurable table
+and column budgets. It sends physical identifiers and structural metadata to
+the same allowlisted local model transport; database rows, credentials, and
+source files are not part of the prompt.
+
+The model must return structured JSON containing SQL, statement type,
+parameters, opaque table refs, column refs, assumptions, and dialect. The
+backend resolves those refs against the exact supplied catalog, verifies
+schema-qualified table tokens and alias-qualified columns in the SQL body, and
+returns only actual snapshot identities to the browser. Unknown identifiers,
+malformed output, more than one statement, DDL and control statements, and an
+unbounded `UPDATE` or `DELETE` fail closed without exposing the raw model
+output. Read-only mode additionally rejects every non-`SELECT` result.
+
+Generated SQL is never submitted to a database. The UI presents it with
+parameters, verified schema references, model assumptions, sensitive-column
+warnings, and an explicit execution-review notice.
 
 ## Extension model
 
@@ -304,6 +327,8 @@ element name.
 - Workspace content responses are non-cacheable and expose no absolute path.
 - Assistant endpoints reject arbitrary remote hosts, cap context and response
   size, and never log prompts, source context, credentials, or full answers.
+- Query generation resolves model identifiers against the latest bounded
+  schema context and never executes the returned SQL.
 
 ## Scale direction
 

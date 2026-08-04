@@ -50,6 +50,7 @@ Application, API, Persistence, SQL, Database 레이어를 함께 보면서 선�
 - 프로젝트 상대 경로 기반의 lazy 파일 트리와 다중 소스 탭
 - 현재 파일·선택 코드·graph evidence에 근거한 로컬 AI 대화
 - 그래프 사실로 만든 기능 요약·단계별 관계 설명과 선택적 로컬 AI 자연어 검색
+- 분석된 테이블·컬럼·관계를 컨텍스트로 사용하는 자연어 SQL 생성과 참조 검증
 
 정적 분석으로 확정할 수 없는 관계는 사실처럼 만들지 않습니다. Reflection, 동적 SQL, AOP, 저장 프로시저처럼 소스만으로 해석하기 어려운 부분은 가능한 관계 또는 진단으로 남깁니다.
 
@@ -168,6 +169,14 @@ SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_CANDIDATE_FLOWS=24
 SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_RESULTS=12
 SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_PROMPT_CHARS=24000
 SYSTEM_GRAPH_FLOW_SEMANTICS_CACHE_ENTRIES=256
+SYSTEM_GRAPH_QUERY_GENERATION_ENABLED=true
+SYSTEM_GRAPH_QUERY_GENERATION_MAX_REQUEST_CHARS=2000
+SYSTEM_GRAPH_QUERY_GENERATION_MAX_SELECTED_TABLES=12
+SYSTEM_GRAPH_QUERY_GENERATION_MAX_CONTEXT_TABLES=24
+SYSTEM_GRAPH_QUERY_GENERATION_MAX_COLUMNS_PER_TABLE=80
+SYSTEM_GRAPH_QUERY_GENERATION_MAX_PROMPT_CHARS=24000
+SYSTEM_GRAPH_QUERY_GENERATION_MAX_SQL_CHARS=20000
+SYSTEM_GRAPH_QUERY_GENERATION_MAX_PARAMETERS=32
 VITE_ASSISTANT_STATUS_TIMEOUT_MS=35000
 ```
 
@@ -187,7 +196,24 @@ Docker로 실행하는 백엔드는 loopback에 bind된 vLLM에 직접 접근할
 
 요청 흐름의 자연어 검색도 같은 local-only transport와 동시 요청 제한을 공유합니다. 이때 모델에는 소스 전문 대신 서버가 만든 bounded vocabulary와 graph 후보 facts만 전달하고, 결과는 snapshot의 실제 flow ID에 다시 결합합니다. 기능 설명은 표현 계층일 뿐 분석 결과를 덮어쓰거나 snapshot에 저장하지 않습니다.
 
+SQL 쿼리 스튜디오도 같은 로컬 모델 연결을 사용합니다. 모델에는 최신 snapshot에서 고른 테이블 이름, 컬럼 타입, PK·관계 키와 테이블 관계만 전달하며 행 데이터나 접속 비밀번호는 포함하지 않습니다. 사용자가 테이블을 선택하지 않으면 요청의 식별자와 관계 중심성을 기준으로 bounded context를 구성하고, 선택하면 해당 테이블과 직접 관계가 있는 이웃을 우선합니다.
+
 백엔드는 JVM의 기본 proxy를 사용하지 않고 허용된 로컬 endpoint에 직접 연결합니다. 요청 body와 응답, context, 대화 이력, 동시 모델 호출 수에 각각 상한을 두며 모델이 반환한 `[source N]`이 실제 제공한 근거 범위 안에 있을 때만 grounded 답변으로 표시합니다.
+
+## 자연어로 SQL 만들기
+
+`SQL 쿼리 스튜디오`에서는 원하는 데이터, 조건, 집계와 정렬 기준을 자연어로 입력해 분석된 스키마에 맞는 SQL을 만들 수 있습니다. 데이터 카탈로그에서 테이블을 연 뒤 `이 테이블로 쿼리 만들기`를 선택하거나, 스튜디오에서 여러 테이블을 직접 고를 수 있습니다. 아무 테이블도 고르지 않으면 요청과 관련성이 높은 테이블과 관계 이웃을 서버가 동적으로 선택합니다.
+
+기본 `조회 전용` 모드는 `SELECT`만 허용합니다. `변경 허용`을 명시적으로 선택하면 `INSERT`, `UPDATE`, `DELETE`도 생성할 수 있지만 DDL, 프로시저 호출, 다중 문장과 `WHERE` 없는 `UPDATE`·`DELETE`는 서버 검증을 통과하지 못합니다. 모델이 반환한 테이블 ref와 컬럼 ref는 최신 snapshot의 실제 항목으로 다시 해석하고, SQL 본문의 schema-qualified 테이블과 alias-qualified 컬럼도 별도로 확인합니다.
+
+생성 결과에는 SQL과 함께 다음 정보가 표시됩니다.
+
+- 문장 유형과 모델이 선택한 SQL dialect
+- 입력해야 할 파라미터 이름·타입·설명
+- snapshot에서 확인된 테이블, 별칭과 사용 컬럼
+- 모델이 전제한 가정과 민감 컬럼·변경 쿼리 주의사항
+
+이 기능은 SQL을 생성하고 검토할 수 있게 할 뿐 데이터베이스에 연결하거나 실행하지 않습니다. 실제 환경에 적용하기 전에는 실행 계획, 인덱스, 트랜잭션, 권한과 결과 노출 범위를 별도로 확인해야 합니다.
 
 ## 내 프로젝트 분석하기
 
@@ -307,6 +333,7 @@ docker-compose.yml        loopback 전용 통합 실행 환경
 - runtime evidence 수집은 loopback API에서만 받고 batch ID와 집계 관계만 저장합니다.
 - evidence에는 프로젝트 상대 경로와 정리된 snippet만 사용합니다.
 - AI endpoint는 서버 설정의 로컬 host allowlist로 제한하고 prompt·응답 전문을 로그에 남기지 않습니다.
+- 쿼리 생성 API는 분석 schema만 모델 context에 넣고, 생성된 SQL을 데이터베이스에서 자동 실행하지 않습니다.
 
 ## 문제 해결
 

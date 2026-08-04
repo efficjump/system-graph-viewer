@@ -13,6 +13,7 @@ import {
   Search,
   Settings,
   Sparkles,
+  SquareTerminal,
   Workflow,
   X,
 } from 'lucide-react'
@@ -30,6 +31,7 @@ const navigation = [
   { to: '/overview', label: '개요', icon: LayoutDashboard },
   { to: '/graph', label: '시스템 그래프', icon: Network },
   { to: '/catalog', label: '데이터 카탈로그', icon: Database },
+  { to: '/queries', label: 'SQL 쿼리 스튜디오', icon: SquareTerminal },
   { to: '/flows', label: '요청 흐름', icon: Workflow },
   { to: '/insights', label: '영향도 · 발견사항', icon: Radar },
   { to: '/analyses', label: '분석 이력 · 분석기', icon: History },

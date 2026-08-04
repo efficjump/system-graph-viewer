@@ -29,6 +29,8 @@ request through an API to the tables it reads or writes.
 - Analyzer descriptors that leave room for additional stacks
 - IDE-style lazy source tree and read-only multi-tab code viewer
 - Optional evidence-grounded assistant through a local OpenAI-compatible model
+- Schema-grounded natural-language SQL generation with read-only defaults,
+  verified table and column references, and no database execution
 - Atomic, bounded-memory local persistence for projects, recent snapshots, run summaries, and analyzer contributions
 - Content-fingerprint incremental analysis with analyzer-level invalidation
 - Idempotent local runtime evidence ingestion and observed graph relations
@@ -153,6 +155,10 @@ fixture. A release is acceptable when:
 37. Fatal analyzer errors and application restarts close persisted active runs,
     while model feature groups expose only complete, disjoint sets of verified
     flows and never leak opaque candidate aliases into user-facing text.
+38. Query generation uses only bounded schema facts from the latest snapshot,
+    rejects unknown table or column refs, DDL, multiple statements, and
+    unbounded updates or deletes, and presents generated SQL without executing
+    it against the database.
 
 ## Known static-analysis limits
 
