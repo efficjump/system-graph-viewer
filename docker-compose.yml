@@ -1,0 +1,129 @@
+services:
+  demo-db:
+    image: mariadb:${MARIADB_VERSION:-11.4}
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${DEMO_DB_NAME:-order_system}
+      MARIADB_USER: ${DEMO_DB_USER:-graph_reader}
+      MARIADB_PASSWORD: ${DEMO_DB_PASSWORD:?Run `make init` before starting the stack}
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+    ports:
+      - "127.0.0.1:${DEMO_DB_PORT:-3307}:3306"
+    volumes:
+      - demo-db-data:/var/lib/mysql
+      - ./samples/order-service/src/main/resources/schema.sql:/docker-entrypoint-initdb.d/001-order-service.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    networks:
+      - system-graph
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      demo-db:
+        condition: service_healthy
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8080"
+      SYSTEM_GRAPH_ANALYSIS_ALLOWED_ROOTS: ${ANALYSIS_CONTAINER_ROOT:-/workspace/source}
+      SYSTEM_GRAPH_BOOTSTRAP_SOURCE: ${ANALYSIS_BOOTSTRAP_SOURCE:-/workspace/source/order-service}
+      SYSTEM_GRAPH_BOOTSTRAP_NAME: ${ANALYSIS_BOOTSTRAP_NAME:-}
+      SYSTEM_GRAPH_BOOTSTRAP_DESCRIPTION: ${ANALYSIS_BOOTSTRAP_DESCRIPTION:-}
+      SYSTEM_GRAPH_BOOTSTRAP_DATABASE_URL: ${ANALYSIS_BOOTSTRAP_DATABASE_URL-jdbc:mariadb://demo-db:3306/${DEMO_DB_NAME:-order_system}}
+      SYSTEM_GRAPH_BOOTSTRAP_DATABASE_USERNAME: ${ANALYSIS_BOOTSTRAP_DATABASE_USERNAME-${DEMO_DB_USER:-graph_reader}}
+      SYSTEM_GRAPH_BOOTSTRAP_DATABASE_PASSWORD: ${ANALYSIS_BOOTSTRAP_DATABASE_PASSWORD-${DEMO_DB_PASSWORD:?Run `make init` before starting the stack}}
+      SYSTEM_GRAPH_BOOTSTRAP_DATABASE_SCHEMA: ${ANALYSIS_BOOTSTRAP_DATABASE_SCHEMA-${DEMO_DB_NAME:-order_system}}
+      SYSTEM_GRAPH_STATE_ENABLED: ${SYSTEM_GRAPH_STATE_ENABLED:-true}
+      SYSTEM_GRAPH_STATE_DIRECTORY: /var/lib/system-graph-viewer
+      SYSTEM_GRAPH_INCREMENTAL_ENABLED: ${SYSTEM_GRAPH_INCREMENTAL_ENABLED:-true}
+      SYSTEM_GRAPH_SNAPSHOT_RETENTION: ${SYSTEM_GRAPH_SNAPSHOT_RETENTION:-5}
+      SYSTEM_GRAPH_MAX_STATE_FILE_BYTES: ${SYSTEM_GRAPH_MAX_STATE_FILE_BYTES:-268435456}
+      SYSTEM_GRAPH_RUNTIME_EVIDENCE_ENABLED: ${SYSTEM_GRAPH_RUNTIME_EVIDENCE_ENABLED:-true}
+      SYSTEM_GRAPH_RUNTIME_EVIDENCE_MAX_BATCH_SIZE: ${SYSTEM_GRAPH_RUNTIME_EVIDENCE_MAX_BATCH_SIZE:-5000}
+      SYSTEM_GRAPH_RUNTIME_EVIDENCE_MAX_RETAINED_BATCH_IDS: ${SYSTEM_GRAPH_RUNTIME_EVIDENCE_MAX_RETAINED_BATCH_IDS:-10000}
+      SYSTEM_GRAPH_ASSISTANT_ENDPOINT: ${SYSTEM_GRAPH_ASSISTANT_ENDPOINT:-}
+      SYSTEM_GRAPH_ASSISTANT_MODEL: ${SYSTEM_GRAPH_ASSISTANT_MODEL:-}
+      SYSTEM_GRAPH_ASSISTANT_API_KEY: ${SYSTEM_GRAPH_ASSISTANT_API_KEY:-}
+      SYSTEM_GRAPH_ASSISTANT_PROVIDER: ${SYSTEM_GRAPH_ASSISTANT_PROVIDER:-OpenAI-compatible local}
+      SYSTEM_GRAPH_ASSISTANT_CONNECT_TIMEOUT: ${SYSTEM_GRAPH_ASSISTANT_CONNECT_TIMEOUT:-2s}
+      SYSTEM_GRAPH_ASSISTANT_REQUEST_TIMEOUT: ${SYSTEM_GRAPH_ASSISTANT_REQUEST_TIMEOUT:-120s}
+      SYSTEM_GRAPH_ASSISTANT_STATUS_TIMEOUT: ${SYSTEM_GRAPH_ASSISTANT_STATUS_TIMEOUT:-30s}
+      SYSTEM_GRAPH_ASSISTANT_MAX_REQUEST_BYTES: ${SYSTEM_GRAPH_ASSISTANT_MAX_REQUEST_BYTES:-131072}
+      SYSTEM_GRAPH_ASSISTANT_MAX_CONCURRENT_REQUESTS: ${SYSTEM_GRAPH_ASSISTANT_MAX_CONCURRENT_REQUESTS:-2}
+      SYSTEM_GRAPH_FLOW_SEMANTICS_MODEL_ENABLED: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MODEL_ENABLED:-true}
+      SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_QUERY_CHARS: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_QUERY_CHARS:-500}
+      SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_VOCABULARY_TERMS: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_VOCABULARY_TERMS:-800}
+      SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_CANDIDATE_FLOWS: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_CANDIDATE_FLOWS:-24}
+      SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_RESULTS: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_RESULTS:-12}
+      SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_PROMPT_CHARS: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_PROMPT_CHARS:-24000}
+      SYSTEM_GRAPH_FLOW_SEMANTICS_CACHE_ENTRIES: ${SYSTEM_GRAPH_FLOW_SEMANTICS_CACHE_ENTRIES:-256}
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${ANALYSIS_SOURCE_ROOT:-./samples}
+        target: ${ANALYSIS_CONTAINER_ROOT:-/workspace/source}
+        read_only: true
+      - analysis-state:/var/lib/system-graph-viewer
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "--quiet",
+          "--tries=1",
+          "--spider",
+          "http://127.0.0.1:8080/actuator/health",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - system-graph
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: /api
+        VITE_ASSISTANT_STATUS_TIMEOUT_MS: ${VITE_ASSISTANT_STATUS_TIMEOUT_MS:-35000}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:80"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "--quiet",
+          "--tries=1",
+          "--spider",
+          "http://127.0.0.1/healthz",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    networks:
+      - system-graph
+
+networks:
+  system-graph:
+    driver: bridge
+
+volumes:
+  demo-db-data:
+  analysis-state:

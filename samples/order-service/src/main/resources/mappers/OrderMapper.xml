@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.acme.order.persistence.OrderMapper">
+    <select id="findOrderDetail" resultType="map">
+        select o.id,
+               o.status,
+               o.ordered_at,
+               c.id as customer_id,
+               c.name as customer_name,
+               sum(oi.quantity * oi.unit_price) as total_amount
+          from orders o
+          join customers c on c.id = o.customer_id
+          join order_items oi on oi.order_id = o.id
+         where o.id = #{orderId}
+         group by o.id, o.status, o.ordered_at, c.id, c.name
+    </select>
+
+    <select id="findRecentOrders" resultType="map">
+        select o.id, o.customer_id, o.status, o.ordered_at
+          from orders o
+         order by o.ordered_at desc
+         limit #{limit}
+    </select>
+
+    <select id="aggregateCustomerOrders" resultType="map">
+        select count(*) as order_count,
+               coalesce(sum(oi.quantity * oi.unit_price), 0) as lifetime_value
+          from orders o
+          join order_items oi on oi.order_id = o.id
+         where o.customer_id = #{customerId}
+    </select>
+
+    <insert id="insertOrder" useGeneratedKeys="true" keyProperty="id">
+        insert into orders(customer_id, status, ordered_at)
+        values (#{customerId}, 'PLACED', current_timestamp)
+    </insert>
+
+    <insert id="insertOrderItems">
+        insert into order_items(order_id, product_id, quantity, unit_price)
+        values (#{id}, #{productId}, #{quantity}, #{unitPrice})
+    </insert>
+</mapper>

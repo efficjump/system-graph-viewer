@@ -1,0 +1,84 @@
+spring:
+  application:
+    name: system-graph-backend
+  threads:
+    virtual:
+      enabled: true
+  jackson:
+    default-property-inclusion: non_null
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${SERVER_PORT:8080}
+  compression:
+    enabled: true
+    min-response-size: 2KB
+    mime-types: application/json,text/html,text/css,application/javascript
+  error:
+    include-message: never
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+system-graph:
+  state:
+    enabled: ${SYSTEM_GRAPH_STATE_ENABLED:true}
+    directory: ${SYSTEM_GRAPH_STATE_DIRECTORY:${user.home}/.system-graph-viewer}
+    incremental-enabled: ${SYSTEM_GRAPH_INCREMENTAL_ENABLED:true}
+    snapshot-retention: ${SYSTEM_GRAPH_SNAPSHOT_RETENTION:5}
+    max-state-file-bytes: ${SYSTEM_GRAPH_MAX_STATE_FILE_BYTES:268435456}
+  runtime-evidence:
+    enabled: ${SYSTEM_GRAPH_RUNTIME_EVIDENCE_ENABLED:true}
+    max-batch-size: ${SYSTEM_GRAPH_RUNTIME_EVIDENCE_MAX_BATCH_SIZE:5000}
+    max-retained-batch-ids: ${SYSTEM_GRAPH_RUNTIME_EVIDENCE_MAX_RETAINED_BATCH_IDS:10000}
+  analysis:
+    allowed-roots: ${SYSTEM_GRAPH_ANALYSIS_ALLOWED_ROOTS:${user.dir}}
+    max-files: ${SYSTEM_GRAPH_ANALYSIS_MAX_FILES:20000}
+    max-file-bytes: ${SYSTEM_GRAPH_ANALYSIS_MAX_FILE_BYTES:2097152}
+    max-depth: ${SYSTEM_GRAPH_ANALYSIS_MAX_DEPTH:40}
+    bootstrap-source: ${SYSTEM_GRAPH_BOOTSTRAP_SOURCE:}
+    bootstrap-name: ${SYSTEM_GRAPH_BOOTSTRAP_NAME:}
+    bootstrap-description: ${SYSTEM_GRAPH_BOOTSTRAP_DESCRIPTION:}
+    bootstrap-database-url: ${SYSTEM_GRAPH_BOOTSTRAP_DATABASE_URL:}
+    bootstrap-database-username: ${SYSTEM_GRAPH_BOOTSTRAP_DATABASE_USERNAME:}
+    bootstrap-database-password: ${SYSTEM_GRAPH_BOOTSTRAP_DATABASE_PASSWORD:}
+    bootstrap-database-schema: ${SYSTEM_GRAPH_BOOTSTRAP_DATABASE_SCHEMA:}
+    included-extensions: ${SYSTEM_GRAPH_ANALYSIS_INCLUDED_EXTENSIONS:java,kt,kts,xml,sql,gradle,properties,yml,yaml,json,ts,tsx,js,jsx,mjs,cjs,py,go,rs,cs,rb,php}
+    code-extensions: ${SYSTEM_GRAPH_ANALYSIS_CODE_EXTENSIONS:java,kt,kts,xml,sql,ts,tsx,js,jsx,mjs,cjs,py,go,rs,cs,rb,php}
+    max-concurrent-analyses: ${SYSTEM_GRAPH_MAX_CONCURRENT_ANALYSES:1}
+  sensitive-data:
+    name-patterns:
+      - '(?i)(^|_)(password|passwd|pwd|pin|secret|token|credential|private_key|api_key|access_key|refresh_token|email|e_mail|phone|mobile|telephone|address|birth|ssn|resident|national_id|card_number|account_number|bank_account|ip_address)(_|$)'
+      - '(?i)(password|passwd|pin|secret|token|credential|private.?key|api.?key|email|phone|mobile|address|birth|resident|card.?number|account.?number).*(hash|value|number|data)?'
+    description-patterns:
+      - '(?i)(password|secret|credential|personal information|personally identifiable|email|phone|mobile|address|birth|resident registration|card number|account number)'
+      - '(비밀번호|비밀|인증정보|개인정보|이메일|전화번호|휴대전화|주소|생년월일|주민등록|카드번호|계좌번호)'
+  assistant:
+    endpoint: ${SYSTEM_GRAPH_ASSISTANT_ENDPOINT:}
+    api-key: ${SYSTEM_GRAPH_ASSISTANT_API_KEY:}
+    model: ${SYSTEM_GRAPH_ASSISTANT_MODEL:}
+    provider: ${SYSTEM_GRAPH_ASSISTANT_PROVIDER:OpenAI-compatible local}
+    connect-timeout: ${SYSTEM_GRAPH_ASSISTANT_CONNECT_TIMEOUT:2s}
+    request-timeout: ${SYSTEM_GRAPH_ASSISTANT_REQUEST_TIMEOUT:120s}
+    status-timeout: ${SYSTEM_GRAPH_ASSISTANT_STATUS_TIMEOUT:30s}
+    max-response-bytes: ${SYSTEM_GRAPH_ASSISTANT_MAX_RESPONSE_BYTES:1048576}
+    max-question-chars: ${SYSTEM_GRAPH_ASSISTANT_MAX_QUESTION_CHARS:4000}
+    max-selected-text-chars: ${SYSTEM_GRAPH_ASSISTANT_MAX_SELECTED_TEXT_CHARS:12000}
+    max-history-messages: ${SYSTEM_GRAPH_ASSISTANT_MAX_HISTORY_MESSAGES:8}
+    max-history-chars: ${SYSTEM_GRAPH_ASSISTANT_MAX_HISTORY_CHARS:12000}
+    max-context-sources: ${SYSTEM_GRAPH_ASSISTANT_MAX_CONTEXT_SOURCES:6}
+    max-context-chars: ${SYSTEM_GRAPH_ASSISTANT_MAX_CONTEXT_CHARS:24000}
+    max-source-chars: ${SYSTEM_GRAPH_ASSISTANT_MAX_SOURCE_CHARS:6000}
+    max-request-bytes: ${SYSTEM_GRAPH_ASSISTANT_MAX_REQUEST_BYTES:131072}
+    max-concurrent-requests: ${SYSTEM_GRAPH_ASSISTANT_MAX_CONCURRENT_REQUESTS:2}
+  flow-semantics:
+    model-enabled: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MODEL_ENABLED:true}
+    max-query-chars: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_QUERY_CHARS:500}
+    max-vocabulary-terms: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_VOCABULARY_TERMS:800}
+    max-candidate-flows: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_CANDIDATE_FLOWS:24}
+    max-results: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_RESULTS:12}
+    max-prompt-chars: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_PROMPT_CHARS:24000}
+    cache-entries: ${SYSTEM_GRAPH_FLOW_SEMANTICS_CACHE_ENTRIES:256}
