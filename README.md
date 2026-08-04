@@ -1,3 +1,5 @@
+**한국어** | [English](README.en.md)
+
 # System Graph Viewer
 
 > 브라우저의 TypeScript·JavaScript API 호출부터 Spring MVC·Spring Data JPA·MyBatis·SQL DDL·MariaDB까지 이어지는 경로를 복원하고, 각 관계의 소스 근거와 신뢰도를 함께 보여 주는 local-first 시스템 탐색기입니다.
