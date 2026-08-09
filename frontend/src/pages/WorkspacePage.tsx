@@ -28,7 +28,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { EmptyState, IconButton } from '../components/ui'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { systemGraphApi } from '../services/api'
@@ -89,6 +89,12 @@ function tabDomId(path: string): string {
 
 function panelDomId(path: string): string {
   return `workspace-panel-${encodeURIComponent(path)}`
+}
+
+export function parseWorkspaceLine(value: string | null): number | undefined {
+  if (!value || !/^\d+$/.test(value)) return undefined
+  const parsed = Number(value)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
 }
 
 function FileTree({
@@ -250,8 +256,10 @@ function FileTree({
 
 export function WorkspacePage() {
   const { projects, selectedProjectId } = useWorkspace()
+  const [searchParams] = useSearchParams()
   const project = projects.find((item) => item.id === selectedProjectId)
   const [directories, setDirectories] = useState<Record<string, DirectoryState>>({})
+  const [rootProjectId, setRootProjectId] = useState<string>()
   const [tabs, setTabs] = useState<EditorTab[]>([])
   const [activePath, setActivePath] = useState<string | null>(null)
   const [focusedTreePath, setFocusedTreePath] = useState<string | null>(null)
@@ -275,8 +283,11 @@ export function WorkspacePage() {
   const codeRef = useRef<HTMLDivElement>(null)
   const codeScrollFrame = useRef<number>()
   const conversationEndRef = useRef<HTMLDivElement>(null)
+  const openedDeepLinkRef = useRef<string>()
 
   activeProjectRef.current = selectedProjectId
+  const requestedFile = searchParams.get('file')?.trim() ?? ''
+  const requestedLine = parseWorkspaceLine(searchParams.get('line'))
   const activeTab = tabs.find((tab) => tab.path === activePath)
   const messages = selectedProjectId ? messagesByProject[selectedProjectId] ?? [] : []
   const codeLines = useMemo(
@@ -342,6 +353,7 @@ export function WorkspacePage() {
       const children = await systemGraphApi.listWorkspaceFiles(projectId, path)
       if (activeProjectRef.current !== projectId) return
       if (path === '') {
+        setRootProjectId(projectId)
         setFocusedTreePath(children[0]?.path ?? null)
       }
       setDirectories((current) => ({
@@ -356,6 +368,7 @@ export function WorkspacePage() {
       }))
     } catch (cause) {
       if (activeProjectRef.current !== projectId) return
+      if (path === '') setRootProjectId(projectId)
       setDirectories((current) => ({
         ...current,
         [path]: {
@@ -374,6 +387,7 @@ export function WorkspacePage() {
     contentRequestByPath.current.clear()
     assistantController.current?.abort()
     setDirectories({})
+    setRootProjectId(undefined)
     setTabs([])
     setActivePath(null)
     setFocusedTreePath(null)
@@ -475,7 +489,7 @@ export function WorkspacePage() {
     if (!current?.children || current.error) void loadDirectory(path)
   }
 
-  const openFile = async (path: string, line?: number) => {
+  const openFile = useCallback(async (path: string, line?: number) => {
     const projectId = selectedProjectId
     if (!projectId) return
     setActivePath(path)
@@ -515,7 +529,15 @@ export function WorkspacePage() {
         contentControllers.current.delete(path)
       }
     }
-  }
+  }, [selectedProjectId, tabs])
+
+  useEffect(() => {
+    if (!selectedProjectId || rootProjectId !== selectedProjectId || !requestedFile) return
+    const deepLinkKey = `${selectedProjectId}\u0000${requestedFile}\u0000${requestedLine ?? ''}`
+    if (openedDeepLinkRef.current === deepLinkKey) return
+    openedDeepLinkRef.current = deepLinkKey
+    void openFile(requestedFile, requestedLine)
+  }, [openFile, requestedFile, requestedLine, rootProjectId, selectedProjectId])
 
   const activateTab = (path: string) => {
     setActivePath(path)

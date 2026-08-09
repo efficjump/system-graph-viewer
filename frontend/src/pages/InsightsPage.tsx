@@ -2,18 +2,24 @@ import {
   AlertCircle,
   ArrowRight,
   CircleDot,
+  Clock3,
+  EyeOff,
   FileCode2,
   GitFork,
   Network,
   Radar,
+  LoaderCircle,
+  RotateCcw,
+  Save,
   Search,
   ShieldCheck,
   Sparkles,
   Target,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { type FormEvent, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { GraphCanvas } from '../components/GraphCanvas'
+import { RelationReviewPanel, reviewableRelationCount } from '../components/RelationReviewPanel'
 import {
   Badge,
   Button,
@@ -21,6 +27,7 @@ import {
   ConfidenceBadge,
   EmptyState,
   EvidenceList,
+  InlineNotice,
   PageHeader,
   Pagination,
   SegmentedControl,
@@ -31,9 +38,16 @@ import { useWorkspace } from '../context/WorkspaceContext'
 import { humanizeToken, severityLabel } from '../lib/format'
 import { usePagination } from '../hooks/usePagination'
 import { systemGraphApi } from '../services/api'
-import type { Finding, Severity, SystemGraph, SystemNode } from '../types/domain'
+import type {
+  Finding,
+  FindingReview,
+  FindingReviewStatus,
+  Severity,
+  SystemGraph,
+  SystemNode,
+} from '../types/domain'
 
-type InsightView = 'findings' | 'impact'
+type InsightView = 'findings' | 'relations' | 'impact'
 type FindingFilter = 'all' | Severity
 type Direction = 'both' | 'upstream' | 'downstream'
 
@@ -42,7 +56,7 @@ export function InsightsPage() {
 }
 
 function InsightsContent() {
-  const { snapshot: workspaceSnapshot, selectedProjectId, dataSource } = useWorkspace()
+  const { snapshot: workspaceSnapshot, selectedProjectId, dataSource, reload } = useWorkspace()
   const snapshot = workspaceSnapshot!
   const [searchParams, setSearchParams] = useSearchParams()
   const initialFindingId = searchParams.get('finding')
@@ -57,6 +71,14 @@ function InsightsContent() {
   const [direction, setDirection] = useState<Direction>('both')
   const [depth, setDepth] = useState(3)
   const [impactSourceGraph, setImpactSourceGraph] = useState<SystemGraph>(snapshot.graph)
+  const [reviewingFindingId, setReviewingFindingId] = useState<string>()
+  const [reviewError, setReviewError] = useState<string>()
+  const projectedRelationReviewCount = useMemo(() => reviewableRelationCount(
+    dataSource === 'api'
+      ? [...snapshot.graph.edges, ...snapshot.tableRelations]
+      : snapshot.graph.edges,
+  ), [dataSource, snapshot.graph.edges, snapshot.tableRelations])
+  const [relationReviewTotal, setRelationReviewTotal] = useState(projectedRelationReviewCount)
   const findings = snapshot.findings.filter((finding) => {
     const normalized = query.trim().toLowerCase()
     const matches = !normalized || `${finding.title} ${finding.summary} ${finding.category}`.toLowerCase().includes(normalized)
@@ -69,6 +91,20 @@ function InsightsContent() {
     resetKey: `${query}\u0000${findingFilter}`,
     initialIndex: findings.findIndex((finding) => finding.id === selectedFindingId),
   })
+
+  useEffect(() => {
+    setRelationReviewTotal(projectedRelationReviewCount)
+    if (dataSource !== 'api' || !selectedProjectId) return
+    const controller = new AbortController()
+    void systemGraphApi.getRelationReviews(selectedProjectId, controller.signal)
+      .then((response) => {
+        if (!controller.signal.aborted) setRelationReviewTotal(response.relations.length)
+      })
+      .catch(() => {
+        // The projected count remains useful while the review endpoint reconnects.
+      })
+    return () => controller.abort()
+  }, [dataSource, projectedRelationReviewCount, selectedProjectId, snapshot.generatedAt])
 
   useEffect(() => {
     if (view !== 'impact' || !impactRootId || !selectedProjectId || dataSource !== 'api') {
@@ -142,6 +178,32 @@ function InsightsContent() {
     ? '읽기·쓰기 Mapper, 응답 모델, 배치와 이벤트 소비자까지 함께 검토하세요.'
     : '상위 호출자와 하위 의존성을 각각 확인하고, 관계의 신뢰도와 코드 근거를 함께 검토하세요.'
 
+  const updateFindingReview = async (
+    finding: Finding,
+    status: FindingReviewStatus,
+    note: string,
+    expiresAt: string | null,
+  ) => {
+    if (!selectedProjectId || dataSource !== 'api' || reviewingFindingId) return
+    setReviewingFindingId(finding.id)
+    setReviewError(undefined)
+    try {
+      const review: FindingReview = await systemGraphApi.updateFindingReview(selectedProjectId, finding.id, {
+        status,
+        note: note.trim() || undefined,
+        expiresAt,
+      })
+      if (review.expired) {
+        setReviewError('저장한 재검토 시점이 이미 지나 현재 상태는 검토 필요로 표시됩니다.')
+      }
+      await reload()
+    } catch (cause) {
+      setReviewError(cause instanceof Error ? cause.message : '발견사항 검토 상태를 저장하지 못했습니다.')
+    } finally {
+      setReviewingFindingId(undefined)
+    }
+  }
+
   return (
     <>
       <PageHeader
@@ -155,6 +217,7 @@ function InsightsContent() {
             onChange={setView}
             options={[
               { value: 'findings', label: '발견사항', count: snapshot.findings.length },
+              { value: 'relations', label: '관계 검토', count: relationReviewTotal },
               { value: 'impact', label: '영향도 분석' },
             ]}
           />
@@ -209,8 +272,9 @@ function InsightsContent() {
                   <div className="findings-list__top">
                     <SeverityBadge severity={finding.severity} />
                     <Badge tone={finding.status === 'open' ? 'warning' : finding.status === 'resolved' ? 'success' : 'muted'}>
-                      {finding.status === 'open' ? '검토 필요' : finding.status === 'resolved' ? '해결됨' : '확인됨'}
+                      {findingStatusLabel(finding.status)}
                     </Badge>
+                    {finding.reviewExpired && <Badge tone="warning">재검토 필요</Badge>}
                   </div>
                   <strong>{finding.title}</strong>
                   <p>{finding.summary}</p>
@@ -233,9 +297,25 @@ function InsightsContent() {
               />
             </Card>
 
-            {selectedFinding && <FindingDetail finding={selectedFinding} nodes={snapshot.graph.nodes} />}
+            {selectedFinding && (
+              <FindingDetail
+                finding={selectedFinding}
+                nodes={snapshot.graph.nodes}
+                reviewEnabled={dataSource === 'api'}
+                reviewing={reviewingFindingId === selectedFinding.id}
+                reviewError={reviewError}
+                onReview={(status, note, expiresAt) => updateFindingReview(selectedFinding, status, note, expiresAt)}
+              />
+            )}
           </div>
         </>
+      ) : view === 'relations' ? (
+        <RelationReviewPanel
+          projectId={selectedProjectId!}
+          dataSource={dataSource}
+          nodes={snapshot.graph.nodes}
+          edges={snapshot.graph.edges}
+        />
       ) : (
         <>
           <Card className="impact-controls">
@@ -313,15 +393,80 @@ function InsightsContent() {
   )
 }
 
-function FindingDetail({ finding, nodes }: { finding: Finding; nodes: SystemNode[] }) {
+function findingStatusLabel(status: FindingReviewStatus): string {
+  if (status === 'resolved') return '해결됨'
+  if (status === 'acknowledged') return '확인됨'
+  if (status === 'suppressed') return '억제됨'
+  return '검토 필요'
+}
+
+function toLocalReviewDateTime(value?: string): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+  return local.toISOString().slice(0, 16)
+}
+
+function toReviewExpiry(value: string): string | null {
+  if (!value) return null
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
+function FindingDetail({
+  finding,
+  nodes,
+  reviewEnabled,
+  reviewing,
+  reviewError,
+  onReview,
+}: {
+  finding: Finding
+  nodes: SystemNode[]
+  reviewEnabled: boolean
+  reviewing: boolean
+  reviewError?: string
+  onReview: (status: FindingReviewStatus, note: string, expiresAt: string | null) => Promise<void>
+}) {
   const affected = nodes.filter((node) => finding.affectedNodeIds.includes(node.id))
+  const [reviewNote, setReviewNote] = useState(finding.reviewNote ?? '')
+  const [reviewStatus, setReviewStatus] = useState<FindingReviewStatus>(finding.reviewStatus ?? finding.status)
+  const [reviewExpiresAt, setReviewExpiresAt] = useState(toLocalReviewDateTime(finding.reviewExpiresAt))
+
+  useEffect(() => {
+    setReviewNote(finding.reviewNote ?? '')
+    setReviewStatus(finding.reviewStatus ?? finding.status)
+    setReviewExpiresAt(toLocalReviewDateTime(finding.reviewExpiresAt))
+  }, [finding.id, finding.reviewExpiresAt, finding.reviewNote, finding.reviewStatus, finding.status])
+
+  const submitReview = (event: FormEvent) => {
+    event.preventDefault()
+    void onReview(reviewStatus, reviewNote, toReviewExpiry(reviewExpiresAt))
+  }
+
+  const reviewOptions: Array<{
+    status: FindingReviewStatus
+    label: string
+    description: string
+    icon: typeof ShieldCheck
+  }> = [
+    { status: 'open', label: '다시 열기', description: '추가 검토가 필요한 상태로 되돌립니다.', icon: RotateCcw },
+    { status: 'acknowledged', label: '확인', description: '내용을 확인했고 후속 판단이 남아 있습니다.', icon: ShieldCheck },
+    { status: 'resolved', label: '해결', description: '원인을 해결했거나 위험이 사라졌습니다.', icon: Save },
+    { status: 'suppressed', label: '억제', description: '합의된 예외로 처리하며 만료 후 다시 엽니다.', icon: EyeOff },
+  ]
+
   return (
     <Card className="finding-detail">
       <div className="finding-detail__heading">
         <div><SeverityBadge severity={finding.severity} /><Badge>{finding.category}</Badge></div>
-        <Badge tone={finding.status === 'open' ? 'warning' : finding.status === 'resolved' ? 'success' : 'muted'}>
-          {finding.status === 'open' ? '검토 필요' : finding.status === 'resolved' ? '해결됨' : '확인됨'}
-        </Badge>
+        <div>
+          <Badge tone={finding.status === 'open' ? 'warning' : finding.status === 'resolved' ? 'success' : 'muted'}>
+            {findingStatusLabel(finding.status)}
+          </Badge>
+          {finding.reviewExpired && <Badge tone="warning">재검토 필요</Badge>}
+        </div>
       </div>
       <h2>{finding.title}</h2>
       <p className="finding-detail__summary">{finding.summary}</p>
@@ -331,6 +476,69 @@ function FindingDetail({ finding, nodes }: { finding: Finding; nodes: SystemNode
           <div><strong>권장 검토 방향</strong><p>{finding.recommendation}</p></div>
         </div>
       )}
+      <form className="finding-review-editor" aria-label="발견사항 검토 상태" onSubmit={submitReview}>
+        <div>
+          <strong>검토 결정</strong>
+          <small>{finding.reviewedAt ? `마지막 저장 ${new Date(finding.reviewedAt).toLocaleString('ko-KR')}` : '아직 저장된 검토 결정이 없습니다.'}</small>
+        </div>
+        {finding.reviewExpired && (
+          <InlineNotice tone="warning">
+            이전 {findingStatusLabel(finding.reviewStatus ?? 'open')} 판단이 만료되어 다시 검토가 필요합니다.
+          </InlineNotice>
+        )}
+        <fieldset disabled={!reviewEnabled || reviewing}>
+          <legend>상태 선택</legend>
+          <div className="review-decision-grid review-decision-grid--finding">
+            {reviewOptions.map((option) => {
+              const Icon = option.icon
+              return (
+                <label key={option.status} className={reviewStatus === option.status ? 'is-selected' : ''}>
+                  <input
+                    type="radio"
+                    name={`finding-status-${finding.id}`}
+                    checked={reviewStatus === option.status}
+                    onChange={() => setReviewStatus(option.status)}
+                  />
+                  <Icon size={16} />
+                  <span><strong>{option.label}</strong><small>{option.description}</small></span>
+                </label>
+              )
+            })}
+          </div>
+        </fieldset>
+        <label>
+          <span>검토 메모</span>
+          <textarea
+            value={reviewNote}
+            onChange={(event) => setReviewNote(event.target.value)}
+            maxLength={2_000}
+            disabled={!reviewEnabled || reviewing}
+            placeholder="판단 근거나 후속 조치를 남겨 두세요."
+          />
+        </label>
+        <label className="finding-review-editor__expiry">
+          <span><Clock3 size={14} /> 재검토 시점</span>
+          <input
+            type="datetime-local"
+            value={reviewExpiresAt}
+            min={toLocalReviewDateTime(new Date().toISOString())}
+            onChange={(event) => setReviewExpiresAt(event.target.value)}
+            disabled={!reviewEnabled || reviewing}
+          />
+          <small>비워 두면 상태가 자동으로 만료되지 않습니다.</small>
+        </label>
+        <div className="finding-review-editor__actions">
+          <Button type="button" onClick={() => { setReviewStatus('open'); setReviewNote(''); setReviewExpiresAt('') }} disabled={!reviewEnabled || reviewing}>
+            <RotateCcw size={14} /> 입력 초기화
+          </Button>
+          <Button variant="primary" type="submit" disabled={!reviewEnabled || reviewing}>
+            {reviewing ? <LoaderCircle className="spin" size={14} /> : <Save size={14} />}
+            {reviewing ? '저장 중' : '검토 저장'}
+          </Button>
+        </div>
+        {!reviewEnabled && <small>실제 프로젝트의 분석 결과에서 검토 상태를 저장할 수 있습니다.</small>}
+        {reviewError && <InlineNotice tone="danger">{reviewError}</InlineNotice>}
+      </form>
       <section className="detail-section">
         <div className="detail-section__title"><strong><GitFork size={15} /> 영향 구성 요소</strong><span>{affected.length}</span></div>
         <div className="affected-pills">

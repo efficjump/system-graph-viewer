@@ -5,6 +5,8 @@ import io.systemgraph.viewer.domain.AnalysisCacheModels.AnalysisCacheState;
 import io.systemgraph.viewer.domain.ProjectModels.AnalysisRun;
 import io.systemgraph.viewer.domain.ProjectModels.DatabaseInput;
 import io.systemgraph.viewer.domain.ProjectModels.Project;
+import io.systemgraph.viewer.domain.FindingReviewModels.FindingReviewState;
+import io.systemgraph.viewer.domain.RelationReviewModels.RelationReviewState;
 import io.systemgraph.viewer.repository.PersistentStateStore.StateIndex;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Repository;
@@ -26,6 +28,9 @@ public class ProjectStore {
     private final Map<String, AnalysisSnapshot> snapshotsById = new ConcurrentHashMap<>();
     private final Map<String, String> snapshotProjectIds = new ConcurrentHashMap<>();
     private final Map<String, AnalysisRun> runs = new ConcurrentHashMap<>();
+    private final Map<String, AnalysisCacheState> analysisCaches = new ConcurrentHashMap<>();
+    private final Map<String, FindingReviewState> findingReviews = new ConcurrentHashMap<>();
+    private final Map<String, RelationReviewState> relationReviews = new ConcurrentHashMap<>();
     private final Set<String> deletedProjectIds = ConcurrentHashMap.newKeySet();
     private final PersistentStateStore persistentState;
 
@@ -46,6 +51,15 @@ public class ProjectStore {
         projects.compute(project.id(), (ignored, current) ->
                 new Registration(project, database != null ? database : current == null ? null : current.database())
         );
+        persistIndex();
+    }
+
+    /** Replaces mutable project settings, including an intentional database disconnection. */
+    public synchronized void replaceRegistration(Project project, DatabaseInput database) {
+        if (deletedProjectIds.contains(project.id()) || !projects.containsKey(project.id())) {
+            return;
+        }
+        projects.put(project.id(), new Registration(project, database));
         persistIndex();
     }
 
@@ -130,6 +144,46 @@ public class ProjectStore {
                 .toList();
     }
 
+    public Optional<FindingReviewState> findFindingReviews(String projectId) {
+        FindingReviewState cached = findingReviews.get(projectId);
+        if (cached != null || persistentState == null) {
+            return Optional.ofNullable(cached);
+        }
+        Optional<FindingReviewState> loaded = persistentState.loadFindingReviews(projectId);
+        loaded.ifPresent(state -> findingReviews.put(projectId, state));
+        return loaded;
+    }
+
+    public synchronized void saveFindingReviews(FindingReviewState state) {
+        if (deletedProjectIds.contains(state.projectId())) {
+            return;
+        }
+        findingReviews.put(state.projectId(), state);
+        if (persistentState != null) {
+            persistentState.saveFindingReviews(state);
+        }
+    }
+
+    public Optional<RelationReviewState> findRelationReviews(String projectId) {
+        RelationReviewState cached = relationReviews.get(projectId);
+        if (cached != null || persistentState == null) {
+            return Optional.ofNullable(cached);
+        }
+        Optional<RelationReviewState> loaded = persistentState.loadRelationReviews(projectId);
+        loaded.ifPresent(state -> relationReviews.put(projectId, state));
+        return loaded;
+    }
+
+    public synchronized void saveRelationReviews(RelationReviewState state) {
+        if (deletedProjectIds.contains(state.projectId())) {
+            return;
+        }
+        relationReviews.put(state.projectId(), state);
+        if (persistentState != null) {
+            persistentState.saveRelationReviews(state);
+        }
+    }
+
     public synchronized boolean deleteProject(String projectId) {
         Registration removed = projects.remove(projectId);
         if (removed == null) {
@@ -140,6 +194,9 @@ public class ProjectStore {
         snapshotsById.entrySet().removeIf(entry -> entry.getValue().projectId().equals(projectId));
         snapshotProjectIds.entrySet().removeIf(entry -> entry.getValue().equals(projectId));
         runs.entrySet().removeIf(entry -> entry.getValue().projectId().equals(projectId));
+        analysisCaches.remove(projectId);
+        findingReviews.remove(projectId);
+        relationReviews.remove(projectId);
         if (persistentState != null) {
             persistentState.deleteProject(projectId);
         }
@@ -149,12 +206,17 @@ public class ProjectStore {
 
     public Optional<AnalysisCacheState> findAnalysisCache(String projectId) {
         return persistentState == null
-                ? Optional.empty()
+                ? Optional.ofNullable(analysisCaches.get(projectId))
                 : persistentState.loadAnalysisCache(projectId);
     }
 
     public void saveAnalysisCache(AnalysisCacheState state) {
-        if (persistentState != null && !deletedProjectIds.contains(state.projectId())) {
+        if (deletedProjectIds.contains(state.projectId())) {
+            return;
+        }
+        if (persistentState == null) {
+            analysisCaches.put(state.projectId(), state);
+        } else {
             persistentState.saveAnalysisCache(state);
         }
     }

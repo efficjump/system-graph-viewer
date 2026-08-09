@@ -29,30 +29,52 @@ request through an API to the tables it reads or writes.
 - Analyzer descriptors that leave room for additional stacks
 - IDE-style lazy source tree and read-only multi-tab code viewer
 - Optional evidence-grounded assistant through a local OpenAI-compatible model
+- Schema-grounded natural-language SQL generation with read-only defaults,
+  verified table and column references, and no database execution
 - Atomic, bounded-memory local persistence for projects, recent snapshots, run summaries, and analyzer contributions
 - Content-fingerprint incremental analysis with analyzer-level invalidation
 - Idempotent local runtime evidence ingestion and observed graph relations
 - Searchable, severity- and analyzer-filtered diagnostic triage
 - Explicit `unsupported` and `partial` states with extension-level unsupported-file counts
 - Stage timing, analyzer execution/reuse status, and bounded concurrent analysis execution
+- Reconnectable analysis monitoring with explicit cancellation, retry, and previous-snapshot preservation
+- Retained-snapshot structural comparison across nodes, edges, tables, and flows,
+  including changed fields, before/after evidence, and a bounded affected neighborhood
+- Registry-driven graph findings for analyzer diagnostics, dependency cycles, configurable
+  fan-out, undeclared SQL joins, and runtime-only relations
+- Persisted finding review decisions, notes, and optional expiry that survive later analyses when the finding identity is stable
+- Persisted review overlays for inferred graph and table relations, including confirm, hide,
+  hold, reset, notes, and optional expiry without rewriting immutable snapshots
+- Local operations view for component health, source freshness, queue position,
+  analyzer selection, and test-before-replace database configuration
+- Local Markdown, JSON, and GraphML downloads of the latest snapshot with no-store transport
+- Bounded runtime/static relation divergence over ingested local observations,
+  with explicit observed-static, runtime-only, and static-only coverage
+- Cross-project HTTP and message-contract landscape projected from each project's
+  latest local snapshot
+- Field-to-endpoint lineage that distinguishes exact column evidence from an
+  explicit table-level fallback and reuses configurable sensitive-column classification
+- Advisory review routing from selected graph evidence through common
+  `CODEOWNERS` locations and glob matching plus dynamically ranked local tests
+- Browser-local saved investigations containing project, selected nodes, notes,
+  and return URL, without server or cross-device synchronization
 - Direction-aware (`AUTO`, upstream, downstream, both) and relation-scope-aware graph queries
 - Focused ERD projections for exact tables, composite and self-referencing foreign keys,
   canonical table identity, and configurable sensitive-column classification
 
 ## Important follow-up capabilities
 
-- Structural snapshot diff
 - Dependency-aware file-level invalidation within each analyzer
 - Flyway and Liquibase migration fallback
 - OpenAPI linking
 - MyBatis `${...}` and architecture risk findings
-- JSON and GraphML export
-- User-confirmed or hidden relationships
+- Versioned export manifests, scoped-view export, and redaction preview
 - Streaming responses and additional explicitly approved provider adapters
 - Persistent, reviewable assistant sessions
-- File quick-open, symbol navigation, and snapshot-to-working-tree staleness
-  detection
-- OpenTelemetry collector adapter and runtime/static divergence findings
+- File quick-open and symbol navigation
+- OpenTelemetry collector adapter and deployment-aware runtime coverage
+- Deployment- and environment-aware cross-project identities, versioned service
+  contracts, and broader protocol schema linking
 - General TypeScript and JavaScript symbol-call graphs, plus Kotlin, jOOQ, PostgreSQL, Oracle, batch, scheduler, and message analyzers
 
 ## Acceptance scenarios
@@ -153,6 +175,60 @@ fixture. A release is acceptable when:
 37. Fatal analyzer errors and application restarts close persisted active runs,
     while model feature groups expose only complete, disjoint sets of verified
     flows and never leak opaque candidate aliases into user-facing text.
+38. Query generation uses only bounded schema facts from the latest snapshot,
+    rejects unknown table or column refs, DDL, multiple statements, and
+    unbounded updates or deletes, and presents generated SQL without executing
+    it against the database.
+39. Comparing retained snapshots reports added, removed, and modified graph,
+    table, and flow facts with stable identities, changed fields, before/after
+    evidence, and a bounded impact neighborhood; snapshots from another project
+    are rejected.
+40. Finding rules are discovered through the registry, operate within configured
+    budgets, and retain evidence and affected node IDs instead of emitting
+    project-specific warnings.
+41. A finding review can be acknowledged, resolved, suppressed, or reopened with
+    a local note and optional future expiry. The decision is reapplied after
+    analysis when the stable finding ID reappears, while an expired decision is
+    presented as open without deleting its stored audit context.
+42. An active analysis can be reattached after browser reload or a temporary
+    transport failure, explicitly cancelled without replacing the previous
+    snapshot, and retried from a terminal run.
+43. The operations view reports API, database, local assistant, and analysis
+    status independently, and computes source freshness from the current content
+    manifest without changing the selected snapshot.
+44. Replacing a database configuration requires a bounded read-only connection
+    test; a failed replacement keeps the previous in-memory registration and no
+    password or JDBC URL is returned by the settings or health API.
+45. Markdown, JSON, and GraphML exports are generated from the latest local
+    snapshot, escape their target syntax, honor the configured size budget, and
+    are returned as non-cacheable downloads without an external service.
+46. An inferred graph or table relation can be confirmed, hidden, held, or reset
+    with a local note and optional future expiry. Hidden relations are omitted
+    from relation-bearing graph and ERD views and from effective edge comparisons
+    without rewriting retained flows or snapshots; expired decisions fall back
+    to the analyzer's default result.
+47. Runtime divergence classifies eligible graph relations as observed-static,
+    runtime-only, or static-only from ingested local evidence, reports its bounded
+    coverage, and does not describe an unobserved static relation as dead code.
+48. The system landscape compares the latest local snapshots across projects and
+    emits bounded exact or advisory connections from normalized HTTP and message
+    contracts. An HTTP match is exact only for one viable cross-project target;
+    unanalyzed registered projects remain visible with no fabricated facts, and a
+    contract match is never presented as deployment or runtime truth.
+49. Field lineage connects catalog columns to reachable endpoints, flows, and
+    operations, marks configured sensitive columns, and labels results as exact
+    column evidence or table fallback so the latter cannot be mistaken for proof.
+50. Review routing checks common `CODEOWNERS` locations, applies the last matching
+    supported glob rule to selected nodes' project-relative evidence, and ranks
+    bounded local test candidates from analyzed symbols and paths. Owners and
+    tests remain recommendations, and unknown nodes or unmatched paths are
+    returned explicitly.
+51. A saved investigation round-trips project identity, selected node IDs, notes,
+    and its local return URL through browser storage only, restores the selection
+    after a cross-project switch, and offers a local undo after deletion. Local
+    snapshot exports remain separate downloads and never imply that investigation
+    notes were uploaded, synchronized, or embedded in an export; mutable review
+    overlays are likewise separate from the exported immutable snapshot.
 
 ## Known static-analysis limits
 
@@ -163,3 +239,9 @@ local browser HTTP requests rather than a complete language call graph; Kotlin
 and other languages need a matching installed analyzer. The product preserves
 ambiguity as possible or unresolved relationships and reports unsupported files
 and corresponding coverage instead of silently claiming a complete graph.
+
+Runtime divergence is only as representative as the locally ingested observation
+window. Cross-project connections are exact or candidate contract matches, not a
+deployment inventory. Column lineage can fall back to table reachability when
+column-level evidence is absent, and review-owner or test recommendations do not
+replace repository policy, reviewer assignment, or test execution.

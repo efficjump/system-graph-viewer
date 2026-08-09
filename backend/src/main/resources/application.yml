@@ -24,6 +24,25 @@ management:
     health:
       show-details: never
 system-graph:
+  intelligence:
+    max-runtime-relations: ${SYSTEM_GRAPH_INTELLIGENCE_MAX_RUNTIME_RELATIONS:500}
+    max-landscape-connections: ${SYSTEM_GRAPH_INTELLIGENCE_MAX_LANDSCAPE_CONNECTIONS:1000}
+    max-lineage-columns: ${SYSTEM_GRAPH_INTELLIGENCE_MAX_LINEAGE_COLUMNS:5000}
+    max-lineage-traversal-nodes: ${SYSTEM_GRAPH_INTELLIGENCE_MAX_LINEAGE_TRAVERSAL_NODES:5000}
+    max-lineage-depth: ${SYSTEM_GRAPH_INTELLIGENCE_MAX_LINEAGE_DEPTH:12}
+    max-review-nodes: ${SYSTEM_GRAPH_INTELLIGENCE_MAX_REVIEW_NODES:100}
+    max-review-test-files: ${SYSTEM_GRAPH_INTELLIGENCE_MAX_REVIEW_TEST_FILES:2000}
+    max-review-test-candidates: ${SYSTEM_GRAPH_INTELLIGENCE_MAX_REVIEW_TEST_CANDIDATES:100}
+    max-review-file-bytes: ${SYSTEM_GRAPH_INTELLIGENCE_MAX_REVIEW_FILE_BYTES:262144}
+    max-evidence-per-result: ${SYSTEM_GRAPH_INTELLIGENCE_MAX_EVIDENCE_PER_RESULT:12}
+  change-review:
+    max-affected-nodes: ${SYSTEM_GRAPH_CHANGE_REVIEW_MAX_AFFECTED_NODES:256}
+    max-affected-depth: ${SYSTEM_GRAPH_CHANGE_REVIEW_MAX_AFFECTED_DEPTH:3}
+    max-evidence-per-side: ${SYSTEM_GRAPH_CHANGE_REVIEW_MAX_EVIDENCE_PER_SIDE:24}
+    max-summary-collection-items: ${SYSTEM_GRAPH_CHANGE_REVIEW_MAX_SUMMARY_COLLECTION_ITEMS:12}
+    max-summary-object-fields: ${SYSTEM_GRAPH_CHANGE_REVIEW_MAX_SUMMARY_OBJECT_FIELDS:24}
+    max-summary-depth: ${SYSTEM_GRAPH_CHANGE_REVIEW_MAX_SUMMARY_DEPTH:4}
+    max-summary-text-chars: ${SYSTEM_GRAPH_CHANGE_REVIEW_MAX_SUMMARY_TEXT_CHARS:1000}
   state:
     enabled: ${SYSTEM_GRAPH_STATE_ENABLED:true}
     directory: ${SYSTEM_GRAPH_STATE_DIRECTORY:${user.home}/.system-graph-viewer}
@@ -34,6 +53,20 @@ system-graph:
     enabled: ${SYSTEM_GRAPH_RUNTIME_EVIDENCE_ENABLED:true}
     max-batch-size: ${SYSTEM_GRAPH_RUNTIME_EVIDENCE_MAX_BATCH_SIZE:5000}
     max-retained-batch-ids: ${SYSTEM_GRAPH_RUNTIME_EVIDENCE_MAX_RETAINED_BATCH_IDS:10000}
+  findings:
+    max-findings: ${SYSTEM_GRAPH_FINDINGS_MAX_FINDINGS:500}
+    max-evidence-per-finding: ${SYSTEM_GRAPH_FINDINGS_MAX_EVIDENCE_PER_FINDING:8}
+    diagnostic-minimum-severity: ${SYSTEM_GRAPH_FINDINGS_DIAGNOSTIC_MINIMUM_SEVERITY:WARNING}
+    cycle-minimum-nodes: ${SYSTEM_GRAPH_FINDINGS_CYCLE_MINIMUM_NODES:2}
+    cycle-edge-types: ${SYSTEM_GRAPH_FINDINGS_CYCLE_EDGE_TYPES:calls,calls-api,depends-on,executes}
+    fan-out-minimum: ${SYSTEM_GRAPH_FINDINGS_FAN_OUT_MINIMUM:8}
+    fan-out-percentile: ${SYSTEM_GRAPH_FINDINGS_FAN_OUT_PERCENTILE:0.95}
+    fan-out-standard-deviations: ${SYSTEM_GRAPH_FINDINGS_FAN_OUT_STANDARD_DEVIATIONS:2.0}
+    fan-out-excluded-edge-types: ${SYSTEM_GRAPH_FINDINGS_FAN_OUT_EXCLUDED_EDGE_TYPES:declares,contains,foreign-key,sql-join}
+    missing-foreign-key-minimum-confidence: ${SYSTEM_GRAPH_FINDINGS_MISSING_FOREIGN_KEY_MINIMUM_CONFIDENCE:0.65}
+    runtime-only-minimum-observations: ${SYSTEM_GRAPH_FINDINGS_RUNTIME_ONLY_MINIMUM_OBSERVATIONS:1}
+    max-review-note-chars: ${SYSTEM_GRAPH_FINDINGS_MAX_REVIEW_NOTE_CHARS:2000}
+    max-stored-reviews: ${SYSTEM_GRAPH_FINDINGS_MAX_STORED_REVIEWS:10000}
   analysis:
     allowed-roots: ${SYSTEM_GRAPH_ANALYSIS_ALLOWED_ROOTS:${user.dir}}
     max-files: ${SYSTEM_GRAPH_ANALYSIS_MAX_FILES:20000}
@@ -49,6 +82,13 @@ system-graph:
     included-extensions: ${SYSTEM_GRAPH_ANALYSIS_INCLUDED_EXTENSIONS:java,kt,kts,xml,sql,gradle,properties,yml,yaml,json,ts,tsx,js,jsx,mjs,cjs,py,go,rs,cs,rb,php}
     code-extensions: ${SYSTEM_GRAPH_ANALYSIS_CODE_EXTENSIONS:java,kt,kts,xml,sql,ts,tsx,js,jsx,mjs,cjs,py,go,rs,cs,rb,php}
     max-concurrent-analyses: ${SYSTEM_GRAPH_MAX_CONCURRENT_ANALYSES:1}
+  database:
+    allowed-url-prefixes: ${SYSTEM_GRAPH_DATABASE_ALLOWED_URL_PREFIXES:jdbc:mariadb:}
+    allowed-driver-classes: ${SYSTEM_GRAPH_DATABASE_ALLOWED_DRIVER_CLASSES:org.mariadb.jdbc.Driver}
+    connect-timeout: ${SYSTEM_GRAPH_DATABASE_CONNECT_TIMEOUT:5s}
+    validation-timeout: ${SYSTEM_GRAPH_DATABASE_VALIDATION_TIMEOUT:3s}
+    operation-timeout: ${SYSTEM_GRAPH_DATABASE_OPERATION_TIMEOUT:8s}
+    max-jdbc-url-chars: ${SYSTEM_GRAPH_DATABASE_MAX_JDBC_URL_CHARS:2048}
   sensitive-data:
     name-patterns:
       - '(?i)(^|_)(password|passwd|pwd|pin|secret|token|credential|private_key|api_key|access_key|refresh_token|email|e_mail|phone|mobile|telephone|address|birth|ssn|resident|national_id|card_number|account_number|bank_account|ip_address)(_|$)'
@@ -82,3 +122,12 @@ system-graph:
     max-results: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_RESULTS:12}
     max-prompt-chars: ${SYSTEM_GRAPH_FLOW_SEMANTICS_MAX_PROMPT_CHARS:24000}
     cache-entries: ${SYSTEM_GRAPH_FLOW_SEMANTICS_CACHE_ENTRIES:256}
+  query-generation:
+    enabled: ${SYSTEM_GRAPH_QUERY_GENERATION_ENABLED:true}
+    max-request-chars: ${SYSTEM_GRAPH_QUERY_GENERATION_MAX_REQUEST_CHARS:2000}
+    max-selected-tables: ${SYSTEM_GRAPH_QUERY_GENERATION_MAX_SELECTED_TABLES:12}
+    max-context-tables: ${SYSTEM_GRAPH_QUERY_GENERATION_MAX_CONTEXT_TABLES:24}
+    max-columns-per-table: ${SYSTEM_GRAPH_QUERY_GENERATION_MAX_COLUMNS_PER_TABLE:80}
+    max-prompt-chars: ${SYSTEM_GRAPH_QUERY_GENERATION_MAX_PROMPT_CHARS:24000}
+    max-sql-chars: ${SYSTEM_GRAPH_QUERY_GENERATION_MAX_SQL_CHARS:20000}
+    max-parameters: ${SYSTEM_GRAPH_QUERY_GENERATION_MAX_PARAMETERS:32}

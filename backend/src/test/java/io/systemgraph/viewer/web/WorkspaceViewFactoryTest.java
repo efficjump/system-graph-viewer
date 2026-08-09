@@ -9,12 +9,25 @@ import io.systemgraph.viewer.domain.GraphModels.DiagnosticSeverity;
 import io.systemgraph.viewer.domain.GraphModels.Evidence;
 import io.systemgraph.viewer.domain.GraphModels.GraphEdge;
 import io.systemgraph.viewer.domain.GraphModels.GraphNode;
+import io.systemgraph.viewer.domain.GraphModels.Finding;
 import io.systemgraph.viewer.domain.GraphModels.RelationInfo;
 import io.systemgraph.viewer.domain.GraphModels.TableInfo;
 import io.systemgraph.viewer.domain.ProjectModels.AnalysisRun;
 import io.systemgraph.viewer.domain.ProjectModels.Project;
 import io.systemgraph.viewer.config.SensitiveDataProperties;
+import io.systemgraph.viewer.config.FindingProperties;
+import io.systemgraph.viewer.domain.FindingReviewModels.FindingReviewStatus;
+import io.systemgraph.viewer.domain.RelationReviewModels.RelationReview;
+import io.systemgraph.viewer.domain.RelationReviewModels.RelationReviewDecision;
+import io.systemgraph.viewer.domain.RelationReviewModels.RelationReviewState;
+import io.systemgraph.viewer.repository.PersistentStateStore;
+import io.systemgraph.viewer.repository.ProjectStore;
+import io.systemgraph.viewer.service.FindingReviewService;
+import io.systemgraph.viewer.service.FlowProfileFactory;
 import io.systemgraph.viewer.service.GraphQueryService;
+import io.systemgraph.viewer.service.NodePresentationFactory;
+import io.systemgraph.viewer.service.RelationIdentity;
+import io.systemgraph.viewer.service.RelationReviewService;
 import io.systemgraph.viewer.service.SensitiveColumnClassifier;
 import org.junit.jupiter.api.Test;
 
@@ -271,6 +284,196 @@ class WorkspaceViewFactoryTest {
             assertThat(edgeView.evidence())
                     .extracting(WorkspaceViewFactory.EvidenceView::detector)
                     .containsExactly("static-analysis", "runtime-evidence-ingest");
+        });
+    }
+
+    @Test
+    void mergesPersistedFindingReviewIntoTheWorkspaceView() {
+        ProjectStore store = new ProjectStore();
+        Finding finding = new Finding(
+                "finding:stable", "medium", "architecture", "Cycle", "A cycle remains.",
+                List.of("node:a", "node:b"), List.of(), "Break one dependency."
+        );
+        AnalysisSnapshot snapshot = new AnalysisSnapshot(
+                "snapshot-review", "project-review", AnalysisStatus.COMPLETED, Instant.now(),
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of(finding),
+                new Coverage(1, 1, 0, 0, 0, 1, 1, 0, 100), List.of(), List.of()
+        );
+        Project project = new Project(
+                "project-review", "Fixture", "fixture", "/fixture", List.of(),
+                snapshot.generatedAt(), "completed", 100, 0, 0, List.of()
+        );
+        store.save(project, null);
+        store.saveSnapshot(snapshot);
+        FindingReviewService reviews = new FindingReviewService(store, FindingProperties.defaults());
+        reviews.update(
+                project.id(), finding.id(), FindingReviewStatus.RESOLVED, "Verified in schema."
+        );
+        FlowProfileFactory profiles = new FlowProfileFactory();
+        WorkspaceViewFactory reviewFactory = new WorkspaceViewFactory(
+                new GraphQueryService(),
+                new SensitiveColumnClassifier(new SensitiveDataProperties(List.of(), List.of())),
+                profiles,
+                new NodePresentationFactory(profiles),
+                reviews,
+                null
+        );
+
+        WorkspaceViewFactory.WorkspaceSnapshotView view = reviewFactory.create(
+                project, snapshot, List.of()
+        );
+
+        assertThat(view.findings()).singleElement().satisfies(item -> {
+            assertThat(item.status()).isEqualTo("resolved");
+            assertThat(item.reviewNote()).isEqualTo("Verified in schema.");
+            assertThat(item.affectedNodeIds()).containsExactly("node:a", "node:b");
+            assertThat(item.recommendation()).isEqualTo("Break one dependency.");
+        });
+    }
+
+    @Test
+    void hidesReviewedInferenceOverridesFromGraphAndTableRelationViews() {
+        String projectId = "project-hidden-relations";
+        GraphNode orders = new GraphNode(
+                "table:app.orders", "table", "orders", "app.orders", Map.of(), List.of()
+        );
+        GraphNode customers = new GraphNode(
+                "table:app.customers", "table", "customers", "app.customers", Map.of(), List.of()
+        );
+        GraphEdge inferredEdge = new GraphEdge(
+                "edge:inferred",
+                orders.id(),
+                customers.id(),
+                "depends-on",
+                "sql-join-inference",
+                0.8,
+                List.of(),
+                Map.of()
+        );
+        RelationInfo inferredTableRelation = new RelationInfo(
+                "orders",
+                "customer_id",
+                "customers",
+                "id",
+                "sql-join",
+                "heuristic",
+                0.7,
+                List.of()
+        );
+        TableInfo ordersTable = new TableInfo(
+                "app", "orders", "TABLE", null, List.of(), List.of(inferredTableRelation)
+        );
+        AnalysisSnapshot snapshot = new AnalysisSnapshot(
+                "snapshot-hidden-relations",
+                projectId,
+                AnalysisStatus.COMPLETED,
+                Instant.now(),
+                List.of(orders, customers),
+                List.of(inferredEdge),
+                List.of(ordersTable),
+                List.of(),
+                List.of(),
+                List.of(),
+                new Coverage(1, 1, 0, 0, 1, 1, 1, 0, 100),
+                List.of(),
+                List.of()
+        );
+        Project project = new Project(
+                projectId, "Fixture", "fixture", "/fixture", List.of(),
+                snapshot.generatedAt(), "completed", 100, 2, 1, List.of()
+        );
+        ProjectStore store = new ProjectStore();
+        store.save(project, null);
+        store.saveSnapshot(snapshot);
+        RelationReviewService relationReviews = new RelationReviewService(
+                store,
+                FindingProperties.defaults()
+        );
+        relationReviews.update(
+                projectId,
+                inferredEdge.id(),
+                RelationReviewDecision.HIDDEN,
+                "Generated join is not part of the logical model.",
+                null
+        );
+        Map<String, String> tableIds = Map.of(
+                "app.orders", orders.id(),
+                "app.customers", customers.id(),
+                "orders", orders.id(),
+                "customers", customers.id()
+        );
+        String tableRelationId = RelationIdentity.tableRelationId(
+                ordersTable,
+                inferredTableRelation,
+                tableIds
+        );
+        relationReviews.update(
+                projectId,
+                tableRelationId,
+                RelationReviewDecision.HIDDEN,
+                null,
+                null
+        );
+        FlowProfileFactory profiles = new FlowProfileFactory();
+        WorkspaceViewFactory reviewedFactory = new WorkspaceViewFactory(
+                new GraphQueryService(),
+                new SensitiveColumnClassifier(new SensitiveDataProperties(List.of(), List.of())),
+                profiles,
+                new NodePresentationFactory(profiles),
+                null,
+                relationReviews
+        );
+
+        WorkspaceViewFactory.WorkspaceSnapshotView view = reviewedFactory.create(
+                project,
+                snapshot,
+                List.of()
+        );
+
+        assertThat(view.graph().edges()).isEmpty();
+        assertThat(view.tableRelations()).isEmpty();
+
+        Instant expiredAt = Instant.parse("2000-01-01T00:00:00Z");
+        store.saveRelationReviews(new RelationReviewState(
+                PersistentStateStore.SCHEMA_VERSION,
+                projectId,
+                Map.of(
+                        inferredEdge.id(), new RelationReview(
+                                inferredEdge.id(),
+                                RelationReviewDecision.HIDDEN,
+                                "Graph inference was hidden.",
+                                expiredAt.minusSeconds(60),
+                                expiredAt
+                        ),
+                        tableRelationId, new RelationReview(
+                                tableRelationId,
+                                RelationReviewDecision.HIDDEN,
+                                "Table inference was hidden.",
+                                expiredAt.minusSeconds(60),
+                                expiredAt
+                        )
+                )
+        ));
+
+        WorkspaceViewFactory.WorkspaceSnapshotView restored = reviewedFactory.create(
+                project,
+                snapshot,
+                List.of()
+        );
+
+        assertThat(restored.graph().edges()).singleElement().satisfies(edge -> {
+            assertThat(edge.reviewDecision()).isEqualTo("default");
+            assertThat(edge.reviewStoredDecision()).isEqualTo("hidden");
+            assertThat(edge.reviewNote()).isEqualTo("Graph inference was hidden.");
+            assertThat(edge.reviewExpiresAt()).isEqualTo(expiredAt);
+            assertThat(edge.reviewExpired()).isTrue();
+        });
+        assertThat(restored.tableRelations()).singleElement().satisfies(relation -> {
+            assertThat(relation.reviewDecision()).isEqualTo("default");
+            assertThat(relation.reviewStoredDecision()).isEqualTo("hidden");
+            assertThat(relation.reviewNote()).isEqualTo("Table inference was hidden.");
+            assertThat(relation.reviewExpiresAt()).isEqualTo(expiredAt);
+            assertThat(relation.reviewExpired()).isTrue();
         });
     }
 

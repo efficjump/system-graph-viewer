@@ -50,6 +50,7 @@ export function analysisStatusLabel(status?: AnalysisStatus | 'not_analyzed'): s
     partial: '부분 완료',
     unsupported: '미지원',
     failed: '실패',
+    cancelled: '취소됨',
     not_analyzed: '분석 전',
   }[status]
 }

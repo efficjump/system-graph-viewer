@@ -15,20 +15,24 @@ public class ProjectService {
     private final ProjectStore store;
     private final SourcePathPolicy pathPolicy;
     private final SourceBrowserService sourceBrowserService;
+    private final DatabaseConnectionService connectionService;
 
     public ProjectService(
             ProjectStore store,
             SourcePathPolicy pathPolicy,
-            SourceBrowserService sourceBrowserService
+            SourceBrowserService sourceBrowserService,
+            DatabaseConnectionService connectionService
     ) {
         this.store = store;
         this.pathPolicy = pathPolicy;
         this.sourceBrowserService = sourceBrowserService;
+        this.connectionService = connectionService;
     }
 
     public Project create(CreateProjectRequest request) {
         Path root = resolveSourceRoot(request);
         DatabaseInput database = request.resolvedDatabase();
+        validateDatabase(database);
         Project project = new Project(
                 UUID.randomUUID().toString(),
                 request.name().strip(),
@@ -53,6 +57,7 @@ public class ProjectService {
     public Project createOrReuseBootstrap(CreateProjectRequest request) {
         Path root = resolveSourceRoot(request);
         DatabaseInput database = request.resolvedDatabase();
+        validateDatabase(database);
         Project existing = store.findRegistrationBySourcePath(root.toString())
                 .map(ProjectStore.Registration::project)
                 .orElse(null);
@@ -105,6 +110,12 @@ public class ProjectService {
     public void delete(String projectId) {
         if (!store.deleteProject(projectId)) {
             throw new IllegalArgumentException("Project not found.");
+        }
+    }
+
+    private void validateDatabase(DatabaseInput database) {
+        if (database != null && database.configured()) {
+            connectionService.validateConfiguration(database);
         }
     }
 }

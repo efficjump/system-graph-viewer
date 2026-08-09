@@ -4,13 +4,28 @@ import type {
   AssistantQuestionInput,
   AssistantStatus,
   AnalyzerPlugin,
+  AnalysisQueue,
+  ChangeReviewResponse,
+  ConnectionTestResult,
+  DatabaseSettingsInput,
   DataEnvelope,
   Derivation,
+  Evidence,
+  FindingReview,
+  FindingReviewInput,
   FlowExplanation,
   FlowSearchResponse,
+  GeneratedQuery,
   GraphQueryResult,
   Project,
   ProjectCreateInput,
+  ProjectFreshness,
+  ProjectSettings,
+  ProjectSettingsInput,
+  QueryGenerationInput,
+  RelationReview,
+  RelationReviewInput,
+  RelationReviewResponse,
   RuntimeEvidenceBatch,
   RuntimeIngestResult,
   SourceBrowserRoot,
@@ -18,7 +33,18 @@ import type {
   WorkspaceFileContent,
   WorkspaceFileEntry,
   WorkspaceSnapshot,
+  SystemHealth,
 } from '../types/domain'
+import type {
+  ColumnLineage,
+  CrossProjectConnection,
+  FieldLineageReport,
+  ReviewRoutingReport,
+  ReviewRoutingRequest,
+  RuntimeDivergenceReport,
+  RuntimeRelationInsight,
+  SystemLandscape,
+} from '../types/reviewHub'
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || '/api'
 const DEFAULT_REQUEST_TIMEOUT_MS = 8_000
@@ -48,6 +74,90 @@ export interface AnalysisProgress {
   stage?: string
   message?: string
   snapshotId?: string
+}
+
+export interface AnalysisCommandResult {
+  runId: string
+  projectId?: string
+  status: string
+  statusUrl?: string
+}
+
+export type LocalExportFormat = 'markdown' | 'json' | 'graphml'
+
+interface RelationReviewPayload extends Omit<RelationReview, 'evidence'> {
+  evidence?: Array<Evidence | {
+    relativePath: string
+    startLine?: number
+    endLine?: number
+    excerpt?: string
+    detector?: string
+  }>
+}
+
+type ApiEvidence = Evidence | {
+  relativePath: string
+  startLine?: number
+  endLine?: number
+  excerpt?: string
+  detector?: string
+}
+
+interface RuntimeRelationInsightPayload extends Omit<RuntimeRelationInsight, 'evidence'> {
+  evidence?: ApiEvidence[]
+}
+
+interface RuntimeDivergencePayload extends Omit<RuntimeDivergenceReport, 'relations'> {
+  relations: RuntimeRelationInsightPayload[]
+}
+
+interface CrossProjectConnectionPayload extends Omit<CrossProjectConnection, 'evidence'> {
+  evidence?: ApiEvidence[]
+}
+
+interface SystemLandscapePayload extends Omit<SystemLandscape, 'connections'> {
+  connections: CrossProjectConnectionPayload[]
+}
+
+interface ColumnLineagePayload extends Omit<ColumnLineage, 'evidence'> {
+  evidence?: ApiEvidence[]
+}
+
+interface FieldLineagePayload extends Omit<FieldLineageReport, 'columns'> {
+  columns: ColumnLineagePayload[]
+}
+
+function normalizeApiEvidence(items: ApiEvidence[] | undefined, identity: string): Evidence[] {
+  return (items ?? []).map((item, index) => (
+    'path' in item
+      ? item
+      : {
+          id: `${identity}:evidence:${index}`,
+          path: item.relativePath,
+          startLine: item.startLine,
+          endLine: item.endLine,
+          excerpt: item.excerpt,
+          detector: item.detector,
+        }
+  ))
+}
+
+function normalizeRelationReview(review: RelationReviewPayload): RelationReview {
+  return {
+    ...review,
+    evidence: (review.evidence ?? []).map((item, index) => (
+      'path' in item
+        ? item
+        : {
+            id: `${review.relationId}:evidence:${index}`,
+            path: item.relativePath,
+            startLine: item.startLine,
+            endLine: item.endLine,
+            excerpt: item.excerpt,
+            detector: item.detector,
+          }
+    )),
+  }
 }
 
 export interface GraphQueryOptions {
@@ -132,6 +242,75 @@ function canUseOfflineDemo(error: unknown): boolean {
 }
 
 export const systemGraphApi = {
+  exportUrl(projectId: string, format: LocalExportFormat): string {
+    const parameters = new URLSearchParams({ format })
+    return `${API_BASE}/projects/${encodeURIComponent(projectId)}/exports?${parameters.toString()}`
+  },
+
+  async getRuntimeDivergence(
+    projectId: string,
+    signal?: AbortSignal,
+  ): Promise<RuntimeDivergenceReport> {
+    const payload = await request<RuntimeDivergencePayload | DataEnvelope<RuntimeDivergencePayload>>(
+      `/projects/${encodeURIComponent(projectId)}/runtime-divergence`,
+      { signal },
+      20_000,
+    )
+    const report = unwrap(payload)
+    return {
+      ...report,
+      relations: report.relations.map((relation) => ({
+        ...relation,
+        evidence: normalizeApiEvidence(relation.evidence, relation.edgeId),
+      })),
+    }
+  },
+
+  async getSystemLandscape(signal?: AbortSignal): Promise<SystemLandscape> {
+    const payload = await request<SystemLandscapePayload | DataEnvelope<SystemLandscapePayload>>(
+      '/system/landscape',
+      { signal },
+      20_000,
+    )
+    const report = unwrap(payload)
+    return {
+      ...report,
+      connections: report.connections.map((connection) => ({
+        ...connection,
+        evidence: normalizeApiEvidence(connection.evidence, connection.id),
+      })),
+    }
+  },
+
+  async getFieldLineage(projectId: string, signal?: AbortSignal): Promise<FieldLineageReport> {
+    const payload = await request<FieldLineagePayload | DataEnvelope<FieldLineagePayload>>(
+      `/projects/${encodeURIComponent(projectId)}/field-lineage`,
+      { signal },
+      20_000,
+    )
+    const report = unwrap(payload)
+    return {
+      ...report,
+      columns: report.columns.map((column) => ({
+        ...column,
+        evidence: normalizeApiEvidence(column.evidence, `${column.tableId}:${column.columnName}`),
+      })),
+    }
+  },
+
+  async getReviewRouting(
+    projectId: string,
+    input: ReviewRoutingRequest,
+    signal?: AbortSignal,
+  ): Promise<ReviewRoutingReport> {
+    const payload = await request<ReviewRoutingReport | DataEnvelope<ReviewRoutingReport>>(
+      `/projects/${encodeURIComponent(projectId)}/review-routing`,
+      { method: 'POST', body: JSON.stringify(input), signal },
+      30_000,
+    )
+    return unwrap(payload)
+  },
+
   async listPlugins(): Promise<AnalyzerPlugin[]> {
     const payload = await request<AnalyzerPlugin[] | DataEnvelope<AnalyzerPlugin[]>>('/plugins')
     return unwrap(payload)
@@ -154,6 +333,71 @@ export const systemGraphApi = {
   async getProject(projectId: string): Promise<Project> {
     const payload = await request<Project | DataEnvelope<Project>>(
       `/projects/${encodeURIComponent(projectId)}`,
+    )
+    return unwrap(payload)
+  },
+
+  async getProjectSettings(projectId: string): Promise<ProjectSettings> {
+    const payload = await request<ProjectSettings | DataEnvelope<ProjectSettings>>(
+      `/projects/${encodeURIComponent(projectId)}/settings`,
+    )
+    return unwrap(payload)
+  },
+
+  async updateProjectSettings(
+    projectId: string,
+    input: ProjectSettingsInput,
+  ): Promise<ProjectSettings> {
+    const payload = await request<ProjectSettings | DataEnvelope<ProjectSettings>>(
+      `/projects/${encodeURIComponent(projectId)}/settings`,
+      { method: 'PATCH', body: JSON.stringify(input) },
+      20_000,
+    )
+    return unwrap(payload)
+  },
+
+  async getProjectFreshness(projectId: string, signal?: AbortSignal): Promise<ProjectFreshness> {
+    const payload = await request<ProjectFreshness | DataEnvelope<ProjectFreshness>>(
+      `/projects/${encodeURIComponent(projectId)}/freshness`,
+      { signal },
+      20_000,
+    )
+    return unwrap(payload)
+  },
+
+  async getSystemHealth(projectId?: string, signal?: AbortSignal): Promise<SystemHealth> {
+    const suffix = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
+    const payload = await request<SystemHealth | DataEnvelope<SystemHealth>>(
+      `/system/health${suffix}`,
+      { signal },
+      40_000,
+    )
+    return unwrap(payload)
+  },
+
+  async testConnection(input: DatabaseSettingsInput): Promise<ConnectionTestResult> {
+    const payload = await request<ConnectionTestResult | DataEnvelope<ConnectionTestResult>>(
+      '/connections/test',
+      { method: 'POST', body: JSON.stringify(input) },
+      30_000,
+    )
+    return unwrap(payload)
+  },
+
+  async testProjectDatabase(projectId: string): Promise<ConnectionTestResult> {
+    const payload = await request<ConnectionTestResult | DataEnvelope<ConnectionTestResult>>(
+      `/projects/${encodeURIComponent(projectId)}/database/test`,
+      { method: 'POST' },
+      30_000,
+    )
+    return unwrap(payload)
+  },
+
+  async getAnalysisQueue(signal?: AbortSignal): Promise<AnalysisQueue> {
+    const payload = await request<AnalysisQueue | DataEnvelope<AnalysisQueue>>(
+      '/analysis-queue',
+      { signal },
+      20_000,
     )
     return unwrap(payload)
   },
@@ -206,46 +450,74 @@ export const systemGraphApi = {
     return unwrap(payload)
   },
 
+  async getChanges(
+    projectId: string,
+    baseSnapshotId?: string,
+    targetSnapshotId?: string,
+    signal?: AbortSignal,
+  ): Promise<ChangeReviewResponse> {
+    const parameters = new URLSearchParams()
+    if (baseSnapshotId) parameters.set('baseSnapshotId', baseSnapshotId)
+    if (targetSnapshotId) parameters.set('targetSnapshotId', targetSnapshotId)
+    const suffix = parameters.size ? `?${parameters.toString()}` : ''
+    const payload = await request<ChangeReviewResponse | DataEnvelope<ChangeReviewResponse>>(
+      `/projects/${encodeURIComponent(projectId)}/changes${suffix}`,
+      { signal },
+      20_000,
+    )
+    return unwrap(payload)
+  },
+
+  async updateFindingReview(
+    projectId: string,
+    findingId: string,
+    input: FindingReviewInput,
+  ): Promise<FindingReview> {
+    const payload = await request<FindingReview | DataEnvelope<FindingReview>>(
+      `/projects/${encodeURIComponent(projectId)}/findings/${encodeURIComponent(findingId)}`,
+      { method: 'PATCH', body: JSON.stringify(input) },
+    )
+    return unwrap(payload)
+  },
+
+  async getRelationReviews(projectId: string, signal?: AbortSignal): Promise<RelationReviewResponse> {
+    const payload = await request<
+      (Omit<RelationReviewResponse, 'relations'> & { relations: RelationReviewPayload[] })
+      | DataEnvelope<Omit<RelationReviewResponse, 'relations'> & { relations: RelationReviewPayload[] }>
+    >(
+      `/projects/${encodeURIComponent(projectId)}/relation-reviews`,
+      { signal },
+      20_000,
+    )
+    const response = unwrap(payload)
+    return { ...response, relations: response.relations.map(normalizeRelationReview) }
+  },
+
+  async updateRelationReview(
+    projectId: string,
+    relationId: string,
+    input: RelationReviewInput,
+  ): Promise<RelationReview> {
+    const payload = await request<RelationReviewPayload | DataEnvelope<RelationReviewPayload>>(
+      `/projects/${encodeURIComponent(projectId)}/relation-reviews/${encodeURIComponent(relationId)}`,
+      { method: 'PATCH', body: JSON.stringify(input) },
+    )
+    return normalizeRelationReview(unwrap(payload))
+  },
+
   async createProject(input: ProjectCreateInput): Promise<ApiResult<Project>> {
-    try {
-      const payload = await request<Project | DataEnvelope<Project>>('/projects', {
-        method: 'POST',
-        body: JSON.stringify(input),
-      })
-      return { data: unwrap(payload), source: 'api' }
-    } catch (error) {
-      if (!canUseOfflineDemo(error)) throw error
-      const project: Project = {
-        id: `local-${crypto.randomUUID()}`,
-        name: input.name,
-        description: input.description || '로컬 분석 프로젝트',
-        sourcePath: input.sourcePath || input.sourceRelativePath || 'selected-source',
-        stack: input.stack,
-        status: 'not_analyzed',
-        tags: ['local'],
-      }
-      const current = loadLocalProjects()
-      localStorage.setItem('atlascope:demo-projects', JSON.stringify([project, ...current]))
-      return { data: project, source: 'demo', warning: fallbackReason(error) }
-    }
+    const payload = await request<Project | DataEnvelope<Project>>('/projects', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })
+    return { data: unwrap(payload), source: 'api' }
   },
 
   async deleteProject(projectId: string): Promise<ApiResult<void>> {
-    try {
-      await request<void>(`/projects/${encodeURIComponent(projectId)}`, {
-        method: 'DELETE',
-      })
-      return { data: undefined, source: 'api' }
-    } catch (error) {
-      if (!canUseOfflineDemo(error)) throw error
-      const remaining = loadLocalProjects().filter((project) => project.id !== projectId)
-      localStorage.setItem('atlascope:demo-projects', JSON.stringify(remaining))
-      return {
-        data: undefined,
-        source: 'demo',
-        warning: fallbackReason(error),
-      }
-    }
+    await request<void>(`/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+    })
+    return { data: undefined, source: 'api' }
   },
 
   async listSourceRoots(): Promise<SourceBrowserRoot[]> {
@@ -263,24 +535,29 @@ export const systemGraphApi = {
   },
 
   async startAnalysis(projectId: string): Promise<ApiResult<{ runId: string; status: string }>> {
-    try {
-      const payload = await request<{ runId: string; status: string }>(
-        `/projects/${encodeURIComponent(projectId)}/analyses`,
-        { method: 'POST', body: JSON.stringify({ mode: 'incremental' }) },
-      )
-      return { data: payload, source: 'api' }
-    } catch (error) {
-      if (!canUseOfflineDemo(error)) throw error
-      return {
-        data: { runId: `demo-${crypto.randomUUID()}`, status: 'queued' },
-        source: 'demo',
-        warning: fallbackReason(error),
-      }
-    }
+    const payload = await request<{ runId: string; status: string }>(
+      `/projects/${encodeURIComponent(projectId)}/analyses`,
+      { method: 'POST', body: JSON.stringify({ mode: 'incremental' }) },
+    )
+    return { data: payload, source: 'api' }
   },
 
   async getAnalysisRun(runId: string): Promise<AnalysisProgress> {
     return request<AnalysisProgress>(`/analysis-runs/${encodeURIComponent(runId)}`)
+  },
+
+  async cancelAnalysisRun(runId: string): Promise<AnalysisCommandResult> {
+    return request<AnalysisCommandResult>(
+      `/analysis-runs/${encodeURIComponent(runId)}/cancel`,
+      { method: 'POST' },
+    )
+  },
+
+  async retryAnalysisRun(runId: string): Promise<AnalysisCommandResult> {
+    return request<AnalysisCommandResult>(
+      `/analysis-runs/${encodeURIComponent(runId)}/retry`,
+      { method: 'POST' },
+    )
   },
 
   async ingestRuntimeEvidence(
@@ -314,10 +591,10 @@ export const systemGraphApi = {
     return unwrap(payload)
   },
 
-  async getAssistantStatus(): Promise<AssistantStatus> {
+  async getAssistantStatus(signal?: AbortSignal): Promise<AssistantStatus> {
     const payload = await request<AssistantStatus | DataEnvelope<AssistantStatus>>(
       '/assistant/status',
-      undefined,
+      { signal },
       ASSISTANT_STATUS_TIMEOUT_MS,
     )
     return unwrap(payload)
@@ -336,6 +613,23 @@ export const systemGraphApi = {
         signal,
       },
       120_000,
+    )
+    return unwrap(payload)
+  },
+
+  async generateQuery(
+    projectId: string,
+    input: QueryGenerationInput,
+    signal?: AbortSignal,
+  ): Promise<GeneratedQuery> {
+    const payload = await request<GeneratedQuery | DataEnvelope<GeneratedQuery>>(
+      `/projects/${encodeURIComponent(projectId)}/queries/generate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+        signal,
+      },
+      150_000,
     )
     return unwrap(payload)
   },

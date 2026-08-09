@@ -1,6 +1,7 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, PropsWithChildren, ReactNode } from 'react'
 import {
   AlertCircle,
+  ArrowUpRight,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { formatConfidence, humanizeToken, severityLabel } from '../lib/format'
 import type { Derivation, Evidence, Severity } from '../types/domain'
 
@@ -104,6 +106,14 @@ export function DerivationBadge({ value }: { value: Derivation }) {
   return <Badge tone={tone}>{humanizeToken(value)}</Badge>
 }
 
+export function workspaceEvidenceHref(evidence: Pick<Evidence, 'path' | 'startLine'>): string {
+  const parameters = new URLSearchParams({ file: evidence.path })
+  if (evidence.startLine !== undefined) {
+    parameters.set('line', String(evidence.startLine))
+  }
+  return `/workspace?${parameters.toString()}`
+}
+
 export function EvidenceList({ items, compact = false }: { items?: Evidence[]; compact?: boolean }) {
   if (!items?.length) {
     return <div className="evidence-empty"><CircleHelp size={14} /> 연결된 근거가 없습니다.</div>
@@ -111,7 +121,12 @@ export function EvidenceList({ items, compact = false }: { items?: Evidence[]; c
   return (
     <div className={`evidence-list ${compact ? 'evidence-list--compact' : ''}`}>
       {items.map((item) => (
-        <article className="evidence-item" key={item.id}>
+        <Link
+          className="evidence-item"
+          key={item.id}
+          to={workspaceEvidenceHref(item)}
+          aria-label={`${item.path}${item.startLine ? ` ${item.startLine}행` : ''} 코드에서 열기`}
+        >
           <div className="evidence-item__icon"><FileCode2 size={15} /></div>
           <div className="evidence-item__content">
             <div className="evidence-item__path" title={item.path}>
@@ -121,7 +136,8 @@ export function EvidenceList({ items, compact = false }: { items?: Evidence[]; c
             {!compact && item.excerpt && <code>{item.excerpt}</code>}
             {!compact && item.detector && <span className="evidence-item__detector">{item.detector}</span>}
           </div>
-        </article>
+          <ArrowUpRight className="evidence-item__open" size={13} aria-hidden="true" />
+        </Link>
       ))}
     </div>
   )

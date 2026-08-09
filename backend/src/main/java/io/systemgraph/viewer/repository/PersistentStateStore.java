@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.systemgraph.viewer.config.StateProperties;
 import io.systemgraph.viewer.domain.AnalysisCacheModels.AnalysisCacheState;
 import io.systemgraph.viewer.domain.GraphModels.AnalysisSnapshot;
+import io.systemgraph.viewer.domain.FindingReviewModels.FindingReviewState;
+import io.systemgraph.viewer.domain.RelationReviewModels.RelationReviewState;
 import io.systemgraph.viewer.domain.ProjectModels.AnalysisRun;
 import io.systemgraph.viewer.domain.ProjectModels.Project;
 import io.systemgraph.viewer.domain.RuntimeEvidenceModels.RuntimeEvidenceState;
@@ -44,11 +46,15 @@ public class PersistentStateStore {
     private static final String INDEX_FILE = "state-index.json";
     private static final String CACHE_FILE = "analysis-cache.json.gz";
     private static final String RUNTIME_EVIDENCE_FILE = "runtime-evidence.json.gz";
+    private static final String FINDING_REVIEWS_FILE = "finding-reviews.json.gz";
+    private static final String RELATION_REVIEWS_FILE = "relation-reviews.json.gz";
 
     private final ObjectMapper mapper;
     private final StateProperties properties;
     private final Map<String, AnalysisCacheState> ephemeralCaches = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, RuntimeEvidenceState> memoryRuntimeEvidence = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, FindingReviewState> memoryFindingReviews = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, RelationReviewState> memoryRelationReviews = new java.util.concurrent.ConcurrentHashMap<>();
     private final Queue<String> warnings = new ConcurrentLinkedQueue<>();
 
     public PersistentStateStore(ObjectMapper mapper, StateProperties properties) {
@@ -165,9 +171,65 @@ public class PersistentStateStore {
         write(directory.resolve(RUNTIME_EVIDENCE_FILE), state, true);
     }
 
+    public Optional<FindingReviewState> loadFindingReviews(String projectId) {
+        FindingReviewState cached = memoryFindingReviews.get(projectId);
+        if (cached != null) {
+            return Optional.of(cached);
+        }
+        if (!properties.enabled()) {
+            return Optional.empty();
+        }
+        Optional<FindingReviewState> loaded = read(
+                projectDirectory(projectId).resolve(FINDING_REVIEWS_FILE),
+                FindingReviewState.class,
+                true
+        ).filter(state -> state.schemaVersion() == SCHEMA_VERSION);
+        loaded.ifPresent(state -> memoryFindingReviews.put(projectId, state));
+        return loaded;
+    }
+
+    public synchronized void saveFindingReviews(FindingReviewState state) {
+        memoryFindingReviews.put(state.projectId(), state);
+        if (!properties.enabled()) {
+            return;
+        }
+        Path directory = projectDirectory(state.projectId());
+        createDirectories(directory);
+        write(directory.resolve(FINDING_REVIEWS_FILE), state, true);
+    }
+
+    public Optional<RelationReviewState> loadRelationReviews(String projectId) {
+        RelationReviewState cached = memoryRelationReviews.get(projectId);
+        if (cached != null) {
+            return Optional.of(cached);
+        }
+        if (!properties.enabled()) {
+            return Optional.empty();
+        }
+        Optional<RelationReviewState> loaded = read(
+                projectDirectory(projectId).resolve(RELATION_REVIEWS_FILE),
+                RelationReviewState.class,
+                true
+        ).filter(state -> state.schemaVersion() == SCHEMA_VERSION);
+        loaded.ifPresent(state -> memoryRelationReviews.put(projectId, state));
+        return loaded;
+    }
+
+    public synchronized void saveRelationReviews(RelationReviewState state) {
+        memoryRelationReviews.put(state.projectId(), state);
+        if (!properties.enabled()) {
+            return;
+        }
+        Path directory = projectDirectory(state.projectId());
+        createDirectories(directory);
+        write(directory.resolve(RELATION_REVIEWS_FILE), state, true);
+    }
+
     public synchronized void deleteProject(String projectId) {
         ephemeralCaches.remove(projectId);
         memoryRuntimeEvidence.remove(projectId);
+        memoryFindingReviews.remove(projectId);
+        memoryRelationReviews.remove(projectId);
         if (!properties.enabled()) {
             return;
         }

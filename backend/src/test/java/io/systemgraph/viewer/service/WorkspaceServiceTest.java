@@ -16,6 +16,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 class WorkspaceServiceTest {
     @TempDir
@@ -41,7 +42,8 @@ class WorkspaceServiceTest {
         ProjectService projectService = new ProjectService(
                 store,
                 pathPolicy,
-                new SourceBrowserService(pathPolicy)
+                new SourceBrowserService(pathPolicy),
+                mock(DatabaseConnectionService.class)
         );
         project = projectService.create(new CreateProjectRequest(
                 "workspace",

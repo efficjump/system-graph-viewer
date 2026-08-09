@@ -13,6 +13,9 @@ import io.systemgraph.viewer.domain.GraphModels.GraphEdge;
 import io.systemgraph.viewer.domain.GraphModels.GraphNode;
 import io.systemgraph.viewer.domain.GraphModels.RelationInfo;
 import io.systemgraph.viewer.domain.GraphModels.TableInfo;
+import io.systemgraph.viewer.domain.FindingReviewModels.FindingReview;
+import io.systemgraph.viewer.domain.FindingReviewModels.FindingReviewResponse;
+import io.systemgraph.viewer.domain.RelationReviewModels.RelationReview;
 import io.systemgraph.viewer.domain.ProjectModels.AnalysisRun;
 import io.systemgraph.viewer.domain.ProjectModels.Project;
 import io.systemgraph.viewer.service.GraphQueryService;
@@ -22,10 +25,14 @@ import io.systemgraph.viewer.service.FlowProfileFactory;
 import io.systemgraph.viewer.service.FlowProfileFactory.FlowProfile;
 import io.systemgraph.viewer.service.FlowProfileFactory.StepProfile;
 import io.systemgraph.viewer.service.NodePresentationFactory;
+import io.systemgraph.viewer.service.FindingReviewService;
+import io.systemgraph.viewer.service.RelationIdentity;
+import io.systemgraph.viewer.service.RelationReviewService;
 import io.systemgraph.viewer.service.NodePresentationFactory.DataAccess;
 import io.systemgraph.viewer.service.NodePresentationFactory.FeatureContext;
 import io.systemgraph.viewer.service.NodePresentationFactory.NodePresentation;
 import io.systemgraph.viewer.service.SensitiveColumnClassifier;
+import io.systemgraph.viewer.service.TableIdentity;
 import io.systemgraph.viewer.config.SensitiveDataProperties;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -59,18 +66,40 @@ public class WorkspaceViewFactory {
     private final SensitiveColumnClassifier sensitiveColumnClassifier;
     private final FlowProfileFactory flowProfileFactory;
     private final NodePresentationFactory nodePresentationFactory;
+    private final FindingReviewService findingReviewService;
+    private final RelationReviewService relationReviewService;
 
     @Autowired
     public WorkspaceViewFactory(
             GraphQueryService graphQueryService,
             SensitiveColumnClassifier sensitiveColumnClassifier,
             FlowProfileFactory flowProfileFactory,
-            NodePresentationFactory nodePresentationFactory
+            NodePresentationFactory nodePresentationFactory,
+            FindingReviewService findingReviewService,
+            RelationReviewService relationReviewService
     ) {
         this.graphQueryService = graphQueryService;
         this.sensitiveColumnClassifier = sensitiveColumnClassifier;
         this.flowProfileFactory = flowProfileFactory;
         this.nodePresentationFactory = nodePresentationFactory;
+        this.findingReviewService = findingReviewService;
+        this.relationReviewService = relationReviewService;
+    }
+
+    public WorkspaceViewFactory(
+            GraphQueryService graphQueryService,
+            SensitiveColumnClassifier sensitiveColumnClassifier,
+            FlowProfileFactory flowProfileFactory,
+            NodePresentationFactory nodePresentationFactory
+    ) {
+        this(
+                graphQueryService,
+                sensitiveColumnClassifier,
+                flowProfileFactory,
+                nodePresentationFactory,
+                null,
+                null
+        );
     }
 
     public WorkspaceViewFactory(
@@ -82,7 +111,9 @@ public class WorkspaceViewFactory {
                 graphQueryService,
                 sensitiveColumnClassifier,
                 flowProfileFactory,
-                new NodePresentationFactory(flowProfileFactory)
+                new NodePresentationFactory(flowProfileFactory),
+                null,
+                null
         );
     }
 
@@ -105,19 +136,26 @@ public class WorkspaceViewFactory {
             AnalysisSnapshot snapshot,
             List<AnalysisRun> runs
     ) {
-        Projection projection = graphQueryService.project(snapshot, Query.defaults());
+        Map<String, RelationReview> relationReviews = relationReviews(snapshot.projectId());
+        AnalysisSnapshot effectiveSnapshot = effectiveSnapshot(snapshot);
+        Projection projection = graphQueryService.project(effectiveSnapshot, Query.defaults());
         Map<String, NodePresentation> nodePresentations = nodePresentationFactory.create(
-                snapshot.nodes(),
-                snapshot.edges(),
-                snapshot.flows(),
+                effectiveSnapshot.nodes(),
+                effectiveSnapshot.edges(),
+                effectiveSnapshot.flows(),
                 projection.nodes(),
                 Set.of()
         );
         List<NodeView> nodes = projection.nodes().stream()
                 .map(node -> nodeView(node, nodePresentations.get(node.id())))
                 .toList();
-        List<EdgeView> edges = projection.edges().stream().map(this::edgeView).toList();
-        Map<String, String> tableIds = tableIds(snapshot.nodes(), snapshot.tables());
+        List<EdgeView> edges = projection.edges().stream()
+                .map(edge -> edgeView(edge, reviewForEdge(edge, relationReviews)))
+                .toList();
+        Map<String, String> tableIds = TableIdentity.ids(
+                effectiveSnapshot.nodes(),
+                effectiveSnapshot.tables()
+        );
         Map<String, GraphNode> nodeIndex = snapshot.nodes().stream()
                 .collect(java.util.stream.Collectors.toMap(
                         GraphNode::id,
@@ -125,14 +163,23 @@ public class WorkspaceViewFactory {
                         (first, ignored) -> first,
                         LinkedHashMap::new
                 ));
-        List<TableView> tables = snapshot.tables().stream()
-                .map(table -> tableView(table, tableIds, nodeIndex, snapshot.edges()))
+        List<TableView> tables = effectiveSnapshot.tables().stream()
+                .map(table -> tableView(table, tableIds, nodeIndex, effectiveSnapshot.edges()))
                 .toList();
-        List<TableRelationView> relations = tableRelations(snapshot.tables(), tableIds);
+        List<TableRelationView> relations = tableRelations(
+                effectiveSnapshot.tables(),
+                tableIds,
+                relationReviews
+        );
         List<RequestFlowView> flows = snapshot.flows().stream()
-                .map(flow -> flowView(flow, snapshot.nodes(), snapshot.edges()))
+                .map(flow -> flowView(flow, snapshot.nodes(), effectiveSnapshot.edges()))
                 .toList();
-        List<FindingView> findings = snapshot.findings().stream().map(this::findingView).toList();
+        Map<String, FindingReview> findingReviews = findingReviewService == null
+                ? Map.of()
+                : findingReviewService.reviews(project.id());
+        List<FindingView> findings = snapshot.findings().stream()
+                .map(finding -> findingView(finding, findingReviews.get(finding.id())))
+                .toList();
         List<CoverageMetricView> coverage = coverageViews(snapshot.coverage());
         List<DiagnosticView> diagnostics = snapshot.diagnostics().stream().map(this::diagnosticView).toList();
         List<AnalysisRunView> analysisRuns = runs.stream()
@@ -158,7 +205,9 @@ public class WorkspaceViewFactory {
     }
 
     public GraphQueryView graph(AnalysisSnapshot snapshot, Query query) {
-        Projection projection = graphQueryService.project(snapshot, query);
+        Map<String, RelationReview> relationReviews = relationReviews(snapshot.projectId());
+        AnalysisSnapshot effectiveSnapshot = effectiveSnapshot(snapshot);
+        Projection projection = graphQueryService.project(effectiveSnapshot, query);
         LinkedHashMap<String, GraphNode> requestedNodes = new LinkedHashMap<>();
         projection.nodes().forEach(node -> requestedNodes.putIfAbsent(node.id(), node));
         projection.matches().forEach(node -> requestedNodes.putIfAbsent(node.id(), node));
@@ -169,9 +218,9 @@ public class WorkspaceViewFactory {
             featureNodeIds.add(query.rootId());
         }
         Map<String, NodePresentation> nodePresentations = nodePresentationFactory.create(
-                snapshot.nodes(),
-                snapshot.edges(),
-                snapshot.flows(),
+                effectiveSnapshot.nodes(),
+                effectiveSnapshot.edges(),
+                effectiveSnapshot.flows(),
                 requestedNodes.values(),
                 featureNodeIds
         );
@@ -180,16 +229,39 @@ public class WorkspaceViewFactory {
                         projection.nodes().stream()
                                 .map(node -> nodeView(node, nodePresentations.get(node.id())))
                                 .toList(),
-                        projection.edges().stream().map(this::edgeView).toList(),
+                        projection.edges().stream()
+                                .map(edge -> edgeView(edge, reviewForEdge(edge, relationReviews)))
+                                .toList(),
                         bounds(projection)
                 ),
                 projection.matches().stream()
                         .map(node -> nodeView(node, nodePresentations.get(node.id())))
                         .toList(),
                 projection.totalMatches(),
-                graphQueryService.layerCounts(snapshot),
-                graphQueryService.derivationCounts(snapshot)
+                graphQueryService.layerCounts(effectiveSnapshot),
+                graphQueryService.derivationCounts(effectiveSnapshot)
         );
+    }
+
+    private Map<String, RelationReview> relationReviews(String projectId) {
+        return relationReviewService == null
+                ? Map.of()
+                : relationReviewService.reviews(projectId);
+    }
+
+    private RelationReview reviewForEdge(
+            GraphEdge edge,
+            Map<String, RelationReview> relationReviews
+    ) {
+        return RelationIdentity.isInferred(edge.derivation())
+                ? relationReviews.get(edge.id())
+                : null;
+    }
+
+    private AnalysisSnapshot effectiveSnapshot(AnalysisSnapshot snapshot) {
+        return relationReviewService == null
+                ? snapshot
+                : relationReviewService.applyVisibility(snapshot);
     }
 
     private GraphBoundsView bounds(Projection projection) {
@@ -261,9 +333,13 @@ public class WorkspaceViewFactory {
         );
     }
 
-    private EdgeView edgeView(GraphEdge edge) {
+    private EdgeView edgeView(GraphEdge edge, RelationReview review) {
         Map<String, Object> metadata = new LinkedHashMap<>(edge.attributes());
         metadata.putIfAbsent("originalDerivation", edge.derivation());
+        RelationReviewMetadata reviewMetadata = relationReviewMetadata(
+                review,
+                RelationIdentity.isInferred(edge.derivation())
+        );
         return new EdgeView(
                 edge.id(),
                 edge.source(),
@@ -273,7 +349,34 @@ public class WorkspaceViewFactory {
                 publicDerivation(edge),
                 edge.confidence(),
                 evidenceViews(edge.id(), edge.evidence(), edge.derivation().toLowerCase(Locale.ROOT)),
-                Map.copyOf(metadata)
+                Map.copyOf(metadata),
+                reviewMetadata.decision(),
+                reviewMetadata.storedDecision(),
+                reviewMetadata.note(),
+                reviewMetadata.reviewedAt(),
+                reviewMetadata.expiresAt(),
+                reviewMetadata.expired()
+        );
+    }
+
+    private RelationReviewMetadata relationReviewMetadata(
+            RelationReview review,
+            boolean reviewable
+    ) {
+        if (!reviewable) {
+            return RelationReviewMetadata.none();
+        }
+        if (review == null || relationReviewService == null) {
+            return RelationReviewMetadata.defaults();
+        }
+        boolean expired = relationReviewService.isExpired(review);
+        return new RelationReviewMetadata(
+                relationReviewService.effectiveDecision(review).wireValue(),
+                review.decision().wireValue(),
+                review.note(),
+                Instant.EPOCH.equals(review.updatedAt()) ? null : review.updatedAt(),
+                review.expiresAt(),
+                expired
         );
     }
 
@@ -300,8 +403,7 @@ public class WorkspaceViewFactory {
             Map<String, GraphNode> nodeIndex,
             List<GraphEdge> edges
     ) {
-        String key = tableKey(table.schema(), table.name());
-        String id = tableIds.getOrDefault(key, "table:" + key);
+        String id = TableIdentity.id(table, tableIds);
         int reads = 0;
         int writes = 0;
         for (GraphEdge edge : edges) {
@@ -357,46 +459,57 @@ public class WorkspaceViewFactory {
             List<TableInfo> tables,
             Map<String, String> tableIds
     ) {
+        return tableRelations(tables, tableIds, Map.of());
+    }
+
+    private List<TableRelationView> tableRelations(
+            List<TableInfo> tables,
+            Map<String, String> tableIds,
+            Map<String, RelationReview> relationReviews
+    ) {
         Map<String, TableRelationView> result = new LinkedHashMap<>();
         for (TableInfo table : tables) {
             for (RelationInfo relation : table.relations()) {
-                String source = resolveRelationTableId(table.schema(), relation.sourceTable(), tableIds);
-                String target = resolveRelationTableId(table.schema(), relation.targetTable(), tableIds);
-                String groupingKey = relation.constraintName() == null
-                        ? relation.sourceColumn() + ":" + relation.targetColumn()
-                        : "constraint:" + relation.constraintName();
-                String identity = source + ":" + target + ":" + groupingKey + ":" + relation.type();
+                String source = TableIdentity.resolve(table.schema(), relation.sourceTable(), tableIds);
+                String target = TableIdentity.resolve(table.schema(), relation.targetTable(), tableIds);
+                String relationId = RelationIdentity.tableRelationId(table, relation, tableIds);
+                RelationReview review = RelationIdentity.isInferred(relation.derivation())
+                        ? relationReviews.get(relationId)
+                        : null;
+                if (relationReviewService != null && relationReviewService.isHidden(review)) {
+                    continue;
+                }
+                RelationReviewMetadata reviewMetadata = relationReviewMetadata(
+                        review,
+                        RelationIdentity.isInferred(relation.derivation())
+                );
                 TableRelationView candidate = new TableRelationView(
-                        stableId("relation", identity),
+                        relationId,
                         source,
                         target,
                         relation.sourceColumn() == null ? List.of() : List.of(relation.sourceColumn()),
                         relation.targetColumn() == null ? List.of() : List.of(relation.targetColumn()),
                         wireKind(relation.type()),
-                        relation.derivation().contains("inference") ? "INFERRED" : "DECLARED",
+                        RelationIdentity.isInferred(relation.derivation())
+                                ? "INFERRED"
+                                : "DECLARED",
                         relation.confidence(),
-                        evidenceViews(identity, relation.evidence(), relation.derivation().toLowerCase(Locale.ROOT))
+                        evidenceViews(
+                                relationId,
+                                relation.evidence(),
+                                relation.derivation().toLowerCase(Locale.ROOT)
+                        ),
+                        reviewMetadata.decision(),
+                        reviewMetadata.storedDecision(),
+                        reviewMetadata.note(),
+                        reviewMetadata.reviewedAt(),
+                        reviewMetadata.expiresAt(),
+                        reviewMetadata.expired()
                 );
-                result.merge(identity, candidate, this::mergeTableRelation);
+                result.merge(relationId, candidate, this::mergeTableRelation);
             }
         }
         return List.copyOf(result.values());
-    }
-
-    private String resolveRelationTableId(
-            String owningSchema,
-            String relationTable,
-            Map<String, String> tableIds
-    ) {
-        String normalized = relationTable.toLowerCase(Locale.ROOT);
-        if (normalized.contains(".")) {
-            return tableIds.getOrDefault(normalized, "table:" + normalized);
-        }
-        String scoped = tableKey(owningSchema, relationTable);
-        return tableIds.getOrDefault(
-                scoped,
-                tableIds.getOrDefault(normalized, "table:" + scoped)
-        );
     }
 
     private TableRelationView mergeTableRelation(TableRelationView first, TableRelationView second) {
@@ -414,7 +527,13 @@ public class WorkspaceViewFactory {
                         ? "DECLARED"
                         : first.derivation(),
                 Math.max(first.confidence(), second.confidence()),
-                List.copyOf(evidence.values())
+                List.copyOf(evidence.values()),
+                first.reviewDecision(),
+                first.reviewStoredDecision(),
+                first.reviewNote(),
+                first.reviewedAt(),
+                first.reviewExpiresAt(),
+                first.reviewExpired()
         );
     }
 
@@ -496,17 +615,27 @@ public class WorkspaceViewFactory {
         );
     }
 
-    private FindingView findingView(Finding finding) {
+    private FindingView findingView(Finding finding, FindingReview review) {
+        FindingReviewResponse reviewResponse = review == null || findingReviewService == null
+                ? null
+                : findingReviewService.response(review);
         return new FindingView(
                 finding.id(),
                 normalizeSeverity(finding.severity()),
                 finding.category(),
                 finding.title(),
                 finding.description(),
-                "open",
-                List.of(),
+                reviewResponse == null
+                        ? "open"
+                        : reviewResponse.effectiveStatus().wireValue(),
+                finding.affectedNodeIds(),
                 evidenceViews(finding.id(), finding.evidence(), "analysis-diagnostic"),
-                null
+                finding.recommendation(),
+                reviewResponse == null ? "open" : reviewResponse.status().wireValue(),
+                review == null ? null : review.note(),
+                review == null || Instant.EPOCH.equals(review.updatedAt()) ? null : review.updatedAt(),
+                reviewResponse == null ? null : reviewResponse.expiresAt(),
+                reviewResponse != null && reviewResponse.expired()
         );
     }
 
@@ -628,30 +757,6 @@ public class WorkspaceViewFactory {
         );
     }
 
-    private Map<String, String> tableIds(List<GraphNode> nodes, List<TableInfo> tables) {
-        Map<String, String> result = new LinkedHashMap<>();
-        for (GraphNode node : nodes) {
-            if (!TABLE.equals(node.type())) {
-                continue;
-            }
-            String qualified = node.qualifiedName() == null ? node.label() : node.qualifiedName();
-            result.put(qualified.toLowerCase(Locale.ROOT), node.id());
-            result.put(node.label().toLowerCase(Locale.ROOT), node.id());
-        }
-        for (TableInfo table : tables) {
-            String key = tableKey(table.schema(), table.name());
-            result.putIfAbsent(key, result.getOrDefault(table.name().toLowerCase(Locale.ROOT), "table:" + key));
-        }
-        return result;
-    }
-
-    private String tableKey(String schema, String table) {
-        if (schema == null || schema.isBlank()) {
-            return table.toLowerCase(Locale.ROOT);
-        }
-        return schema.toLowerCase(Locale.ROOT) + "." + table.toLowerCase(Locale.ROOT);
-    }
-
     private List<EvidenceView> evidenceViews(String owner, List<Evidence> evidence, String detector) {
         List<EvidenceView> result = new ArrayList<>();
         for (int index = 0; index < evidence.size(); index++) {
@@ -749,6 +854,37 @@ public class WorkspaceViewFactory {
         return value == null
                 ? "UNKNOWN"
                 : value.toUpperCase(Locale.ROOT).replace('-', '_');
+    }
+
+    private record RelationReviewMetadata(
+            String decision,
+            String storedDecision,
+            String note,
+            Instant reviewedAt,
+            Instant expiresAt,
+            boolean expired
+    ) {
+        private static RelationReviewMetadata none() {
+            return new RelationReviewMetadata(
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    false
+            );
+        }
+
+        private static RelationReviewMetadata defaults() {
+            return new RelationReviewMetadata(
+                    "default",
+                    "default",
+                    null,
+                    null,
+                    null,
+                    false
+            );
+        }
     }
 
     public record WorkspaceSnapshotView(
@@ -851,7 +987,13 @@ public class WorkspaceViewFactory {
             String derivation,
             double confidence,
             List<EvidenceView> evidence,
-            Map<String, Object> metadata
+            Map<String, Object> metadata,
+            String reviewDecision,
+            String reviewStoredDecision,
+            String reviewNote,
+            Instant reviewedAt,
+            Instant reviewExpiresAt,
+            boolean reviewExpired
     ) {
     }
 
@@ -901,7 +1043,13 @@ public class WorkspaceViewFactory {
             String kind,
             String derivation,
             double confidence,
-            List<EvidenceView> evidence
+            List<EvidenceView> evidence,
+            String reviewDecision,
+            String reviewStoredDecision,
+            String reviewNote,
+            Instant reviewedAt,
+            Instant reviewExpiresAt,
+            boolean reviewExpired
     ) {
     }
 
@@ -952,7 +1100,12 @@ public class WorkspaceViewFactory {
             String status,
             List<String> affectedNodeIds,
             List<EvidenceView> evidence,
-            String recommendation
+            String recommendation,
+            String reviewStatus,
+            String reviewNote,
+            Instant reviewedAt,
+            Instant reviewExpiresAt,
+            boolean reviewExpired
     ) {
     }
 

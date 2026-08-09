@@ -12,8 +12,10 @@ import {
   PackageCheck,
   Play,
   PlugZap,
+  RotateCcw,
   Search,
   ShieldCheck,
+  Square,
   Terminal,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
@@ -41,8 +43,10 @@ import {
   projectDiagnostics,
   type DiagnosticLevelFilter,
 } from '../lib/diagnosticProjection'
+import { ChangeReviewPanel } from '../components/ChangeReviewPanel'
+import { OperationsPanel } from '../components/OperationsPanel'
 
-type AnalysisView = 'history' | 'plugins'
+type AnalysisView = 'history' | 'changes' | 'operations' | 'plugins'
 
 export function AnalysesPage() {
   return <WorkspaceGate><AnalysesContent /></WorkspaceGate>
@@ -52,8 +56,13 @@ function AnalysesContent() {
   const {
     snapshot: workspaceSnapshot,
     plugins,
+    selectedProjectId,
+    dataSource,
     startAnalysis,
+    cancelAnalysis,
+    retryAnalysis,
     isAnalyzing,
+    analysisProgress,
   } = useWorkspace()
   const snapshot = workspaceSnapshot!
   const [view, setView] = useState<AnalysisView>('history')
@@ -90,8 +99,8 @@ function AnalysesContent() {
     <>
       <PageHeader
         eyebrow="Analysis operations"
-        title="분석 이력 · 분석기"
-        description="실행별 coverage와 진단을 확인하고, 설치된 분석기가 제공하는 확장 계약을 살펴봅니다."
+        title="분석 운영"
+        description="실행 이력과 구조 변경, 연결 상태, 프로젝트 설정과 설치된 분석기를 한곳에서 관리합니다."
         actions={
           <div className="page-action-group">
             <SegmentedControl
@@ -100,12 +109,17 @@ function AnalysesContent() {
               onChange={setView}
               options={[
                 { value: 'history', label: '실행 이력', count: snapshot.analyses.length },
+                { value: 'changes', label: '변경 리뷰' },
+                { value: 'operations', label: '환경 · 연결' },
                 { value: 'plugins', label: '분석기', count: plugins.length },
               ]}
             />
-            <Button variant="primary" onClick={() => void startAnalysis()} disabled={isAnalyzing}>
-              {isAnalyzing ? <LoaderCircle className="spin" size={15} /> : <Play size={15} fill="currentColor" />}
-              {isAnalyzing ? '준비 중' : '분석 실행'}
+            <Button
+              variant={isAnalyzing ? 'danger' : 'primary'}
+              onClick={() => void (isAnalyzing ? cancelAnalysis() : startAnalysis())}
+            >
+              {isAnalyzing ? <Square size={14} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
+              {isAnalyzing ? `${analysisProgress?.progress ?? 0}% · 취소` : '분석 실행'}
             </Button>
           </div>
         }
@@ -113,6 +127,13 @@ function AnalysesContent() {
 
       {view === 'history' ? (
         <>
+          {isAnalyzing && (
+            <InlineNotice tone="info">
+              <LoaderCircle className="spin" size={15} />
+              <strong>{analysisProgress?.progress ?? 0}%</strong>
+              {' · '}{analysisProgress?.message ?? analysisProgress?.stage ?? '실행 상태를 연결하고 있습니다.'}
+            </InlineNotice>
+          )}
           <section className="analysis-summary">
             <Card><span className="stat-icon stat-icon--teal"><PackageCheck size={18} /></span><span><small>최근 상태</small><strong>{analysisStatusLabel(latestStatus)}</strong><small>{formatDateTime(snapshot.generatedAt)}</small></span></Card>
             <Card><span className="stat-icon stat-icon--navy"><Clock3 size={18} /></span><span><small>최근 소요 시간</small><strong>{formatDuration(latestRun?.durationSeconds)}</strong><small>스냅샷 생성까지 걸린 시간</small></span></Card>
@@ -134,6 +155,10 @@ function AnalysesContent() {
                   run={run}
                   expanded={expandedRun === run.id}
                   onToggle={() => setExpandedRun(expandedRun === run.id ? undefined : run.id)}
+                  onRetry={['failed', 'partial', 'unsupported', 'cancelled'].includes(run.status)
+                    ? () => void retryAnalysis(run.id)
+                    : undefined}
+                  retryDisabled={isAnalyzing}
                 />
               ))}
               <Pagination
@@ -230,6 +255,13 @@ function AnalysesContent() {
             </Card>
           </div>
         </>
+      ) : view === 'changes' ? (
+        <ChangeReviewPanel
+          projectId={selectedProjectId!}
+          dataSource={dataSource}
+        />
+      ) : view === 'operations' ? (
+        <OperationsPanel />
       ) : (
         <Card className="analyzer-card analyzer-card--wide">
           <div className="card-heading">
@@ -278,7 +310,19 @@ function AnalysesContent() {
   )
 }
 
-function AnalysisRunCard({ run, expanded, onToggle }: { run: AnalysisRun; expanded: boolean; onToggle: () => void }) {
+function AnalysisRunCard({
+  run,
+  expanded,
+  onToggle,
+  onRetry,
+  retryDisabled = false,
+}: {
+  run: AnalysisRun
+  expanded: boolean
+  onToggle: () => void
+  onRetry?: () => void
+  retryDisabled?: boolean
+}) {
   const sourceCoverage = run.coverage.find((item) => item.key === 'source-files')
   const coverage = sourceCoverage
     ? Math.round((sourceCoverage.analyzed / Math.max(sourceCoverage.total, 1)) * 100)
@@ -328,6 +372,13 @@ function AnalysisRunCard({ run, expanded, onToggle }: { run: AnalysisRun; expand
             </div>
           )}
           {run.diagnostics.length > 0 && <div className="run-diagnostic-count"><AlertTriangle size={15} /> 진단 {run.diagnostics.length}건</div>}
+          {onRetry && (
+            <div className="run-card__actions">
+              <Button onClick={onRetry} disabled={retryDisabled}>
+                <RotateCcw size={14} /> 다시 실행
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </Card>
