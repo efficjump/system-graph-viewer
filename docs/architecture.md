@@ -37,6 +37,10 @@ flowchart LR
     ORCH --> DDL["SQL schema analyzer"]
     ORCH --> JDBC["MariaDB metadata provider"]
     ORCH --> MANIFEST["Content manifest + analyzer cache"]
+    API --> DIFF["Retained snapshot diff"]
+    API --> OPS["Local health + freshness + settings"]
+    API --> EXPORT["Local report exporters"]
+    API --> INTEL["Bounded review projections"]
     API --> RUNTIME["Local runtime evidence ingest"]
     WEB --> FACTS["Normalized facts"]
     SPRING --> FACTS["Normalized facts"]
@@ -45,7 +49,10 @@ flowchart LR
     DDL --> FACTS
     JDBC --> FACTS
     FACTS --> GRAPH["Evidence graph"]
+    GRAPH --> FINDINGS["Registry-driven finding rules"]
+    FINDINGS --> REVIEW["Persisted review overlay"]
     GRAPH --> STATE["Atomic local snapshot store"]
+    GRAPH --> INTEL
     RUNTIME --> GRAPH
     GRAPH --> API
     WORKSPACE --> POLICY["Canonical path policy"]
@@ -97,9 +104,13 @@ metadata, or graph content to an external service.
     a `CALLS_API` edge only when both sides exist in the analyzed graph.
 13. Apply persisted runtime observations to matching static relations or add
     runtime-only observed edges.
-14. Calculate ratio and count metrics separately, derive `completed`, `partial`,
+14. Run every registered finding rule over the normalized graph and diagnostics.
+    Rules use configurable limits and return stable finding IDs, affected nodes,
+    recommendations, and source evidence; no rule may invent a graph fact.
+15. Calculate ratio and count metrics separately, derive `completed`, `partial`,
     or `unsupported`, record stage timings, atomically persist the immutable
-    snapshot, then publish its read-only query view.
+    snapshot, then publish its read-only query view with the persisted finding
+    review overlay.
 
 An analyzer failure should produce a partial snapshot when other analyzers
 created useful facts.
@@ -123,6 +134,144 @@ If the process stops while a persisted run is `queued` or `running`, startup
 closes that run as an interrupted failure and restores the project to a
 terminal state. A parser `Error` is handled through the same failure path as an
 ordinary exception, so a run cannot remain active after its worker disappears.
+
+The browser stores only the current project's active run ID. It can therefore
+reattach to the server-owned run after reload and keep polling through temporary
+transport failures without fabricating a successful local mutation. Cancellation
+is cooperative: the executor task receives a cancellation request, the run ends
+as `cancelled`, and the latest completed snapshot remains available. A terminal
+run can be retried as a new run with its own identity.
+
+## Structural change and finding review
+
+`GET /api/projects/{projectId}/changes` compares two retained immutable
+snapshots, defaulting to the latest and its predecessor. The service first
+validates that both snapshot IDs belong to the requested project, then
+canonicalizes top-level node, edge, table, and flow facts by stable identity.
+Added, removed, and modified facts expose changed fields and bounded before and
+after payloads. Evidence from both versions and a bounded graph neighborhood
+keep each change traceable without returning both complete graphs to the UI.
+
+Findings are produced by a registry of independent rules after graph
+reconciliation. Diagnostic promotion, strongly connected dependency cycles,
+configurable fan-out, SQL joins without a declared foreign key, and runtime-only
+relations all use the same contract. Rule thresholds and output budgets are
+configuration, not repository names or fixed business vocabulary.
+
+Review state is stored separately from immutable analysis snapshots. A stable
+finding ID is the join key, so acknowledge, resolve, suppress, and reopen
+decisions can be projected onto a later snapshot without rewriting analyzer
+output. Notes, update times, and optional future expiry remain local. An expired
+decision has an effective `open` status while retaining its stored review for
+context. When a rule no longer emits the finding, its historical review record
+is retained but does not create a finding on its own. The mutation boundary is
+`PATCH /api/projects/{projectId}/findings/{findingId}`.
+
+Inferred graph edges and inferred table relations use a parallel review overlay,
+addressed by stable relation identity.
+`GET /api/projects/{projectId}/relation-reviews` returns only current inferred
+candidates, while
+`PATCH /api/projects/{projectId}/relation-reviews/{relationId}` stores
+`confirmed`, `hidden`, `on_hold`, or `default`, together with a note and optional
+future expiry. A hidden effective decision is removed from graph, ERD,
+flow-detail relation context, and effective edge diff read models; retained flow
+facts and snapshots stay immutable. Confirmation and hold are review metadata
+rather than a claim that runtime execution was observed. Expired decisions
+revert to the analyzer default at projection time.
+
+## Local operations and export
+
+The operations surface composes independent read models instead of treating a
+single health probe as proof that the whole tool is usable. API reachability,
+the configured project database, the allowlisted local assistant, and the
+bounded analysis queue each report their own state. Source freshness builds a
+current content manifest and compares it with the analyzer cache manifest; it
+does not mutate or silently replace the selected snapshot.
+
+Project name and analyzer selection reuse the normal project registration. A
+database replacement is accepted only after the same bounded connection path
+establishes a read-only JDBC session. The JDBC driver and URL prefixes are
+configuration-driven, credentials and raw URLs are never returned by settings
+or health responses, and connection input remains out of the persisted state
+index.
+
+The non-cacheable operations API is split by responsibility:
+
+- `GET /api/system/health?projectId={projectId}` for API, database, assistant,
+  and analysis status;
+- `GET|PATCH /api/projects/{projectId}/settings` for project metadata, analyzer
+  selection, and a tested database replacement;
+- `POST /api/projects/{projectId}/database/test` for the currently registered
+  connection and `POST /api/connections/test` for new connection input;
+- `GET /api/projects/{projectId}/freshness` for a read-only manifest comparison;
+- `GET /api/analysis-queue`, `POST /api/analysis-runs/{runId}/cancel`, and
+  `POST /api/analysis-runs/{runId}/retry` for bounded execution control.
+
+The export endpoint is a local presentation layer over the latest immutable
+snapshot. Markdown summarizes request flows, catalog facts, and findings; JSON
+preserves the complete snapshot contract; GraphML transports nodes, edges,
+derivation, confidence, and compact evidence locations. Filenames are
+sanitized, XML content is escaped, payloads respect the local state-size budget,
+and responses use attachment plus `Cache-Control: no-store`. Export does not
+invoke the assistant or any external service.
+
+The browser downloads these artifacts from
+`GET /api/projects/{projectId}/exports?format=markdown|json|graphml`; the server
+does not publish or retain a separate exported copy.
+
+## Review intelligence projections
+
+The review hub reads bounded projections over latest local snapshots. These
+services do not add facts to a snapshot and do not ask a model to fill gaps:
+
+- `GET /api/projects/{projectId}/runtime-divergence` classifies eligible
+  relations as `observed_static`, `runtime_only`, or `static_only` from graph
+  derivation and merged runtime metadata. Its response contains total and
+  returned counts, truncation, and a coverage note. No ingested observation means
+  no basis for treating a static-only relation as unused or broken.
+- `GET /api/system/landscape` compares current project snapshots by normalized
+  HTTP method and parameterized path, and by discovered message contract. An
+  HTTP source is exact only when it has one viable cross-project target; multiple
+  targets remain candidates. Registered projects without a snapshot stay in the
+  project list with null snapshot metadata and zero graph counts. Exact and
+  candidate connections describe contract compatibility only;
+  deployment address, environment, version selection, traffic, and success are
+  outside the projection.
+- `GET /api/projects/{projectId}/field-lineage` traverses the evidence graph from
+  catalog columns toward data operations, flows, and endpoints within depth and
+  node budgets. A result marked `column-evidence` requires a non-containment edge
+  touching a column node or `READS`/`WRITES` evidence that names the column;
+  catalog-only containment and DDL declaration are not usage lineage.
+  `table-fallback` inherits table reachability and must remain visibly advisory.
+  Sensitive classification reuses the configurable catalog classifier.
+- `POST /api/projects/{projectId}/review-routing` accepts a bounded list of graph
+  node IDs, resolves project-relative evidence paths, checks common `CODEOWNERS`
+  locations in `.github`, repository root, then `docs` precedence, uses the first
+  readable file, applies its last matching supported glob rule, and ranks bounded
+  local test files from path and symbol affinity. Only validated existing
+  workspace evidence paths are matched. Unknown nodes and unmatched evidence are
+  returned rather than silently discarded. The result recommends reviewers and
+  tests; it neither assigns people nor runs tests.
+
+Projection limits are configuration, including returned runtime relations,
+landscape connections, lineage columns, traversal depth, selected review nodes,
+scanned test files, file bytes, candidates, and evidence per result. This keeps
+the API useful on large local repositories without claiming complete coverage.
+
+Saved investigations are a browser-only continuity aid. The `v1` local-storage
+record contains an opaque ID, title, project ID and name, selected node IDs,
+notes, same-origin return URL, and save time. A cross-project load uses a
+session-storage handoff while the workspace changes project, then clears the
+temporary URL state after restoring the selection. Deletion offers an in-page
+undo. The record is not persisted by the Spring API or synchronized across
+browsers. Snapshot downloads use the separate export endpoint and do not include
+the saved investigation record or mutable finding and relation review overlays.
+
+Runtime divergence, landscape, and lineage load independently in the browser.
+A failed projection does not discard successful sections; only its own panel
+shows the failure. File-backed evidence opens the read-only workspace, while
+virtual runtime or JDBC provenance remains visible without fabricating a source
+file link.
 
 ## IDE workspace
 
@@ -323,6 +472,9 @@ element name.
 - External telemetry and model calls are off by default.
 - Runtime evidence is accepted only through the loopback API, is batch-ID
   idempotent, and stores aggregate relation facts rather than request payloads.
+- Review intelligence reads local snapshots and source-policy-approved files;
+  browser investigations stay in same-browser storage and exports are generated
+  by the local API without an external transport.
 - Evidence uses project-relative paths and sanitized snippets.
 - Workspace content responses are non-cacheable and expose no absolute path.
 - Assistant endpoints reject arbitrary remote hosts, cap context and response
@@ -372,6 +524,11 @@ database connection input, and POSIX installations restrict state files to the
 owning user. Retention is configurable and removes old snapshot files and their
 lookup entries.
 
+Runtime evidence, finding reviews, and inferred-relation reviews use separate
+per-project bounded gzip records, so their mutable local lifecycle does not
+rewrite an immutable snapshot. Browser-saved investigations are deliberately
+outside this server state and remain in that browser's local storage.
+
 Only the latest graph snapshot for each project is resident in the JVM. A
 retained historical snapshot is resolved through its snapshot-to-project index
 and deserialized on demand without being added to the resident snapshot map.
@@ -381,7 +538,8 @@ the corresponding full graphs. In persistent mode, analyzer contribution
 caches are likewise loaded for one analysis and released with that analysis;
 only the non-persistent test store keeps an ephemeral cache map.
 
-The next scale boundary is structural snapshot diffing and dependency-aware
-file-level invalidation inside individual analyzers. The query and persistence
-boundaries sit behind services so a relational or graph store can replace the
-local files without changing analyzer contracts or the browser query model.
+The next scale boundary is dependency-aware file-level invalidation inside
+individual analyzers and indexed diff queries for very large retained snapshots.
+The query and persistence boundaries sit behind services so a relational or
+graph store can replace the local files without changing analyzer contracts or
+the browser query model.

@@ -1,6 +1,7 @@
 import {
   Activity,
   ChevronDown,
+  ClipboardCheck,
   Database,
   FolderKanban,
   FolderTree,
@@ -13,6 +14,7 @@ import {
   Search,
   Settings,
   Sparkles,
+  Square,
   SquareTerminal,
   Workflow,
   X,
@@ -23,6 +25,8 @@ import { useWorkspace } from '../context/WorkspaceContext'
 import { analysisStatusLabel, formatDateTime, humanizeToken } from '../lib/format'
 import { systemGraphApi } from '../services/api'
 import type { SystemNode } from '../types/domain'
+import { AppErrorBoundary } from './AppErrorBoundary'
+import { FreshnessBadge } from './FreshnessBadge'
 import { Badge, Button, IconButton, InlineNotice } from './ui'
 
 const navigation = [
@@ -34,7 +38,8 @@ const navigation = [
   { to: '/queries', label: 'SQL 쿼리 스튜디오', icon: SquareTerminal },
   { to: '/flows', label: '요청 흐름', icon: Workflow },
   { to: '/insights', label: '영향도 · 발견사항', icon: Radar },
-  { to: '/analyses', label: '분석 이력 · 분석기', icon: History },
+  { to: '/review', label: '검토 허브', icon: ClipboardCheck },
+  { to: '/analyses', label: '분석 운영', icon: History },
 ]
 
 export function AppShell() {
@@ -52,7 +57,10 @@ export function AppShell() {
     error,
     clearError,
     isAnalyzing,
+    analysisProgress,
+    freshness,
     startAnalysis,
+    cancelAnalysis,
   } = useWorkspace()
   const [menuOpen, setMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -219,6 +227,11 @@ export function AppShell() {
             <Badge tone={dataSource === 'api' ? 'success' : 'demo'}>
               {dataSource === 'api' ? 'LIVE' : 'DEMO'}
             </Badge>
+            <FreshnessBadge
+              freshness={freshness}
+              fallbackGeneratedAt={snapshot?.generatedAt}
+              isAnalyzing={isAnalyzing}
+            />
           </div>
 
           <div className="topbar__actions">
@@ -230,9 +243,17 @@ export function AppShell() {
             <IconButton label="분석 운영" onClick={() => navigate('/analyses')}>
               <Settings size={17} />
             </IconButton>
-            <Button variant="primary" onClick={() => void startAnalysis()} disabled={isAnalyzing || !selectedProjectId}>
-              <Play size={15} fill="currentColor" />
-              {isAnalyzing ? '분석 준비 중' : '분석 실행'}
+            <Button
+              variant={isAnalyzing ? 'danger' : 'primary'}
+              onClick={() => void (isAnalyzing ? cancelAnalysis() : startAnalysis())}
+              disabled={!selectedProjectId}
+            >
+              {isAnalyzing ? <Square size={14} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
+              {isAnalyzing
+                ? analysisProgress
+                  ? `분석 취소 · ${analysisProgress.progress}%`
+                  : '분석 취소'
+                : '분석 실행'}
             </Button>
           </div>
         </header>
@@ -253,7 +274,9 @@ export function AppShell() {
         )}
 
         <main className={`page-content ${isCodeWorkspace ? 'page-content--workspace' : ''}`} id="main-content">
-          <Outlet />
+          <AppErrorBoundary resetKey={`${location.key}:${selectedProjectId ?? ''}`}>
+            <Outlet />
+          </AppErrorBoundary>
         </main>
       </div>
 

@@ -25,12 +25,16 @@ import io.systemgraph.viewer.domain.AnalysisCacheModels.AnalysisCacheState;
 import io.systemgraph.viewer.domain.AnalysisCacheModels.CachedAnalyzerResult;
 import io.systemgraph.viewer.domain.AnalysisCacheModels.SourceDelta;
 import io.systemgraph.viewer.domain.AnalysisCacheModels.SourceManifest;
+import io.systemgraph.viewer.domain.OperationsModels.AnalysisCommandView;
+import io.systemgraph.viewer.domain.OperationsModels.AnalysisQueueItem;
+import io.systemgraph.viewer.domain.OperationsModels.AnalysisQueueView;
 import io.systemgraph.viewer.service.RuntimeEvidenceService.MergeResult;
 import io.systemgraph.viewer.domain.ProjectModels.AnalysisRun;
 import io.systemgraph.viewer.domain.ProjectModels.Project;
 import io.systemgraph.viewer.repository.ProjectStore;
 import io.systemgraph.viewer.repository.ProjectStore.Registration;
 import io.systemgraph.viewer.repository.PersistentStateStore;
+import io.systemgraph.viewer.finding.FindingEngine;
 import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.stereotype.Service;
 
@@ -51,6 +55,8 @@ import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -67,6 +73,8 @@ import static io.systemgraph.viewer.domain.GraphModels.NodeTypes.TABLE;
 
 @Service
 public class AnalysisService {
+    private static final Set<String> ACTIVE_RUN_STATUSES = Set.of("queued", "running");
+
     private static final Set<String> FLOW_EDGE_TYPES = Set.of(
             ROUTES_TO,
             CALLS_API,
@@ -80,6 +88,7 @@ public class AnalysisService {
     private final SourcePathPolicy pathPolicy;
     private final SourceManifestService manifestService;
     private final RuntimeEvidenceService runtimeEvidenceService;
+    private final FindingEngine findingEngine;
     private final List<SourceAnalyzer> sourceAnalyzers;
     private final List<DatabaseIntrospector> databaseIntrospectors;
     private final AsyncTaskExecutor executor;
@@ -90,6 +99,7 @@ public class AnalysisService {
             SourcePathPolicy pathPolicy,
             SourceManifestService manifestService,
             RuntimeEvidenceService runtimeEvidenceService,
+            FindingEngine findingEngine,
             List<SourceAnalyzer> sourceAnalyzers,
             List<DatabaseIntrospector> databaseIntrospectors,
             AsyncTaskExecutor analysisTaskExecutor
@@ -98,6 +108,7 @@ public class AnalysisService {
         this.pathPolicy = pathPolicy;
         this.manifestService = manifestService;
         this.runtimeEvidenceService = runtimeEvidenceService;
+        this.findingEngine = findingEngine;
         this.sourceAnalyzers = List.copyOf(sourceAnalyzers);
         this.databaseIntrospectors = List.copyOf(databaseIntrospectors);
         this.executor = analysisTaskExecutor;
@@ -128,13 +139,14 @@ public class AnalysisService {
             activeAnalyses.put(projectId, active);
         }
         try {
-            executor.submit(() -> {
+            Future<?> task = executor.submit(() -> {
                 try {
                     executeActive(active, registration);
                 } catch (Throwable ignored) {
                     // The run and shared future already contain the failure state.
                 }
             });
+            active.attachTask(task);
         } catch (RuntimeException exception) {
             synchronized (activeAnalyses) {
                 activeAnalyses.remove(projectId, active);
@@ -155,10 +167,84 @@ public class AnalysisService {
             active = activeAnalyses.remove(projectId);
         }
         if (active != null) {
-            active.future().completeExceptionally(
-                    new CancellationException("The project was deleted.")
-            );
+            active.requestCancellation("The project was deleted.");
+            try {
+                markCancelled(active.runId(), "Analysis was cancelled because the project was deleted.");
+            } catch (IllegalStateException ignored) {
+                // A run that crossed the completion boundary no longer needs cancellation.
+            }
         }
+    }
+
+    public AnalysisCommandView cancelRun(String runId) {
+        AnalysisRun run = store.findRun(runId)
+                .orElseThrow(() -> new IllegalArgumentException("Analysis run not found."));
+        synchronized (activeAnalyses) {
+            ActiveAnalysis active = activeAnalyses.get(run.projectId());
+            AnalysisRun current = store.findRun(runId)
+                    .orElseThrow(() -> new IllegalArgumentException("Analysis run not found."));
+            if (active == null
+                    || !active.runId().equals(runId)
+                    || active.future().isDone()
+                    || !isActiveRunStatus(current.status())) {
+                throw new IllegalStateException("The analysis run is no longer active.");
+            }
+            active.requestCancellation("Analysis cancellation was requested.");
+            try {
+                AnalysisRun cancelled = markCancelled(runId, "Analysis was cancelled by the user.");
+                return command(cancelled);
+            } finally {
+                activeAnalyses.remove(run.projectId(), active);
+            }
+        }
+    }
+
+    public AnalysisCommandView retry(String runId) {
+        AnalysisRun previous = store.findRun(runId)
+                .orElseThrow(() -> new IllegalArgumentException("Analysis run not found."));
+        if (isActiveRunStatus(previous.status())) {
+            throw new IllegalStateException("An active analysis run cannot be retried.");
+        }
+        return command(start(previous.projectId()));
+    }
+
+    public AnalysisQueueView queue() {
+        List<AnalysisRun> runs;
+        synchronized (activeAnalyses) {
+            runs = activeAnalyses.values().stream()
+                    .map(active -> store.findRun(active.runId()).orElse(null))
+                    .filter(java.util.Objects::nonNull)
+                    .filter(run -> isActiveRunStatus(run.status()))
+                    .sorted(Comparator.comparing(AnalysisRun::startedAt))
+                    .toList();
+        }
+        int queuedPosition = 0;
+        List<AnalysisQueueItem> items = new ArrayList<>();
+        for (AnalysisRun run : runs) {
+            int position = "queued".equals(run.status()) ? ++queuedPosition : 0;
+            String projectName = store.findProject(run.projectId())
+                    .map(Project::name)
+                    .orElse("Deleted project");
+            items.add(new AnalysisQueueItem(
+                    run.id(),
+                    run.projectId(),
+                    projectName,
+                    run.status(),
+                    run.progress(),
+                    run.stage(),
+                    run.startedAt(),
+                    position,
+                    true
+            ));
+        }
+        int activeCount = (int) runs.stream().filter(run -> "running".equals(run.status())).count();
+        return new AnalysisQueueView(
+                Instant.now(),
+                executorCapacity(),
+                activeCount,
+                queuedPosition,
+                items
+        );
     }
 
     public AnalysisSnapshot analyzeNow(String projectId) {
@@ -243,6 +329,13 @@ public class AnalysisService {
         diagnostics.addAll(runtimeMerge.diagnostics());
         List<FlowInfo> flows = buildFlows(nodes, edges);
         List<FeatureInfo> features = buildFeatures(flows, nodes, edges);
+        FindingEngine.Result findingResult = findingEngine.evaluate(
+                List.copyOf(nodes.values()),
+                List.copyOf(edges.values()),
+                current.tables(),
+                diagnostics
+        );
+        diagnostics.addAll(findingResult.diagnostics());
         List<AnalyzerRun> analyzerRuns = current.analyzerRuns().stream()
                 .filter(run -> !runtimeEvidenceService.descriptor().id().equals(run.analyzerId()))
                 .collect(Collectors.toCollection(ArrayList::new));
@@ -286,7 +379,7 @@ public class AnalysisService {
                 current.tables(),
                 flows,
                 features,
-                buildFindings(diagnostics),
+                findingResult.findings(),
                 coverage,
                 List.copyOf(diagnostics),
                 List.copyOf(analyzerRuns),
@@ -343,7 +436,7 @@ public class AnalysisService {
             Registration registration
     ) {
         try {
-            AnalysisSnapshot snapshot = analyze(active.runId(), registration);
+            AnalysisSnapshot snapshot = analyze(active, registration);
             active.future().complete(snapshot);
             return snapshot;
         } catch (Throwable failure) {
@@ -374,9 +467,11 @@ public class AnalysisService {
         }
     }
 
-    private AnalysisSnapshot analyze(String runId, Registration registration) {
+    private AnalysisSnapshot analyze(ActiveAnalysis active, Registration registration) {
+        String runId = active.runId();
         long overallStart = System.nanoTime();
         Instant started = store.findRun(runId).map(AnalysisRun::startedAt).orElseGet(Instant::now);
+        checkCancellation(active);
         updateRun(runId, "running", 5, "scan", "Discovering source artifacts.", null, null);
         Map<String, Long> timings = new LinkedHashMap<>();
         List<Diagnostic> diagnostics = new ArrayList<>();
@@ -392,11 +487,13 @@ public class AnalysisService {
         int sourceDetected = 0;
 
         try {
+            checkCancellation(active);
             long scanStart = System.nanoTime();
             addPersistenceDiagnostics(diagnostics);
             Path root = pathPolicy.validateRoot(registration.project().sourcePath());
             SourceAnalysisContext context = pathPolicy.createContext(root);
             SourceManifest manifest = manifestService.create(context);
+            checkCancellation(active);
             AnalysisCacheState previousCache = store.findAnalysisCache(registration.project().id())
                     .filter(cache -> root.toString().equals(cache.sourcePath()))
                     .orElse(null);
@@ -445,6 +542,7 @@ public class AnalysisService {
 
             long sourceAnalysisStart = System.nanoTime();
             for (SourceAnalyzer analyzer : enabledSourceAnalyzers) {
+                checkCancellation(active);
                 long analyzerStart = System.nanoTime();
                 AnalyzerDescriptor descriptor = analyzer.descriptor();
                 SourceAnalysisContext analyzerContext = manifestService.select(context, analyzer::accepts);
@@ -482,6 +580,7 @@ public class AnalysisService {
                             contribution.nodes().size(), contribution.edges().size(), elapsedMillis(analyzerStart)
                     ));
                     completedItems++;
+                    checkCancellation(active);
                     updateRun(runId, "running", progress(completedItems, workItems), "analyze",
                             cached.detected()
                                     ? "Reused unchanged " + descriptor.name() + " analysis."
@@ -522,6 +621,7 @@ public class AnalysisService {
                         ));
                     }
                     completedItems++;
+                    checkCancellation(active);
                     updateRun(runId, "running", progress(completedItems, workItems), "analyze",
                             "Checked " + descriptor.name() + ".", null, null);
                     continue;
@@ -565,25 +665,18 @@ public class AnalysisService {
                     ));
                 }
                 completedItems++;
+                checkCancellation(active);
                 updateRun(runId, "running", progress(completedItems, workItems), "analyze",
                         "Analyzed with " + descriptor.name() + ".", null, null);
             }
             timings.put("sourceAnalysis", elapsedMillis(sourceAnalysisStart));
-
-            store.saveAnalysisCache(new AnalysisCacheState(
-                    PersistentStateStore.SCHEMA_VERSION,
-                    registration.project().id(),
-                    root.toString(),
-                    manifest,
-                    Map.copyOf(nextAnalyzerResults),
-                    Instant.now()
-            ));
-            addPersistenceDiagnostics(diagnostics);
+            checkCancellation(active);
 
             long databaseAnalysisStart = System.nanoTime();
             if (registration.database() != null) {
                 boolean providerFound = false;
                 for (DatabaseIntrospector introspector : enabledDatabaseIntrospectors) {
+                    checkCancellation(active);
                     if (!introspector.supports(registration.database().toConnection())) {
                         continue;
                     }
@@ -611,6 +704,7 @@ public class AnalysisService {
                                 0, 0, elapsedMillis(analyzerStart)
                         ));
                     }
+                    checkCancellation(active);
                     break;
                 }
                 if (!providerFound) {
@@ -627,6 +721,7 @@ public class AnalysisService {
                 }
             }
             timings.put("databaseAnalysis", elapsedMillis(databaseAnalysisStart));
+            checkCancellation(active);
 
             long runtimeStart = System.nanoTime();
             MergeResult runtimeMerge = runtimeEvidenceService.apply(
@@ -650,6 +745,7 @@ public class AnalysisService {
             }
             timings.put("runtimeEvidence", elapsedMillis(runtimeStart));
 
+            checkCancellation(active);
             updateRun(runId, "running", 88, "resolve", "Resolving graph paths and features.", null, null);
             long reconciliationStart = System.nanoTime();
             reconcileMethodBindings(nodes, edges, diagnostics);
@@ -657,12 +753,22 @@ public class AnalysisService {
             connectClientRequests(nodes, edges);
             List<FlowInfo> flows = buildFlows(nodes, edges);
             List<FeatureInfo> features = buildFeatures(flows, nodes, edges);
-            List<Finding> findings = buildFindings(diagnostics);
             int discovered = codePaths.size();
             int analyzedCodeFiles = (int) analyzedFiles.stream().filter(codePaths::contains).count();
             Set<String> unsupportedPaths = new LinkedHashSet<>(codePaths);
             unsupportedPaths.removeAll(supportedCodePaths);
             addUnsupportedDiagnostics(unsupportedPaths, context, diagnostics);
+            long findingStart = System.nanoTime();
+            FindingEngine.Result findingResult = findingEngine.evaluate(
+                    List.copyOf(nodes.values()),
+                    List.copyOf(edges.values()),
+                    List.copyOf(tables.values()),
+                    diagnostics
+            );
+            diagnostics.addAll(findingResult.diagnostics());
+            List<Finding> findings = findingResult.findings();
+            checkCancellation(active);
+            timings.put("findingPolicies", elapsedMillis(findingStart));
             double coveragePercent = discovered == 0
                     ? 0
                     : Math.min(100, (analyzedCodeFiles * 100.0) / discovered);
@@ -710,7 +816,6 @@ public class AnalysisService {
                     List.copyOf(analyzerRuns),
                     Map.copyOf(timings)
             );
-            store.saveSnapshot(snapshot);
             int warningPenalty = (int) diagnostics.stream()
                     .filter(item -> item.severity() == DiagnosticSeverity.WARNING)
                     .count() * 2;
@@ -719,37 +824,62 @@ public class AnalysisService {
                     .count() * 10;
             int score = Math.max(0, (int) Math.round(coveragePercent)
                     - failed * 15 - warningPenalty - errorPenalty);
-            Project completedProject = registration.project().withAnalysis(
-                    snapshotStatus.name().toLowerCase(Locale.ROOT),
-                    snapshot.generatedAt(),
-                    score,
-                    snapshot.nodes().size(),
-                    snapshot.edges().size()
-            );
-            store.save(completedProject, registration.database());
-            updateRun(
-                    runId,
-                    snapshotStatus.name().toLowerCase(Locale.ROOT),
-                    100,
-                    "completed",
-                    "Analysis completed in " + (Instant.now().toEpochMilli() - started.toEpochMilli())
-                            + " ms; " + sourceDelta.changedCount() + " source file(s) changed; "
-                            + reusedSourceAnalyzers + "/" + enabledSourceAnalyzers.size()
-                            + " detected source analyzer result(s) reused; "
-                            + unsupportedPaths.size() + " code file(s) unsupported.",
-                    Instant.now(),
-                    snapshot.id(),
-                    snapshot
-            );
+            synchronized (activeAnalyses) {
+                checkCompletionOwnership(active);
+                store.saveSnapshot(snapshot);
+                store.saveAnalysisCache(new AnalysisCacheState(
+                        PersistentStateStore.SCHEMA_VERSION,
+                        registration.project().id(),
+                        root.toString(),
+                        manifest,
+                        Map.copyOf(nextAnalyzerResults),
+                        Instant.now()
+                ));
+                Registration latestRegistration = store.findRegistration(registration.project().id())
+                        .orElse(registration);
+                Project completedProject = latestRegistration.project().withAnalysis(
+                        snapshotStatus.name().toLowerCase(Locale.ROOT),
+                        snapshot.generatedAt(),
+                        score,
+                        snapshot.nodes().size(),
+                        snapshot.edges().size()
+                );
+                store.save(completedProject, latestRegistration.database());
+                updateRun(
+                        runId,
+                        snapshotStatus.name().toLowerCase(Locale.ROOT),
+                        100,
+                        "completed",
+                        "Analysis completed in " + (Instant.now().toEpochMilli() - started.toEpochMilli())
+                                + " ms; " + sourceDelta.changedCount() + " source file(s) changed; "
+                                + reusedSourceAnalyzers + "/" + enabledSourceAnalyzers.size()
+                                + " detected source analyzer result(s) reused; "
+                                + unsupportedPaths.size() + " code file(s) unsupported.",
+                        Instant.now(),
+                        snapshot.id(),
+                        snapshot
+                );
+                active.future().complete(snapshot);
+            }
             return snapshot;
         } catch (Throwable failure) {
-            store.save(registration.project().withAnalysis(
+            if (active.cancellationRequested()
+                    || failure instanceof CancellationException
+                    || Thread.currentThread().isInterrupted()) {
+                markCancelled(runId, "Analysis was cancelled by the user.");
+                throw failure instanceof CancellationException cancellation
+                        ? cancellation
+                        : new CancellationException("Analysis was cancelled.");
+            }
+            Registration latestRegistration = store.findRegistration(registration.project().id())
+                    .orElse(registration);
+            store.save(latestRegistration.project().withAnalysis(
                     "failed",
-                    registration.project().lastAnalyzedAt(),
-                    registration.project().healthScore(),
-                    registration.project().nodeCount(),
-                    registration.project().relationCount()
-            ), registration.database());
+                    latestRegistration.project().lastAnalyzedAt(),
+                    latestRegistration.project().healthScore(),
+                    latestRegistration.project().nodeCount(),
+                    latestRegistration.project().relationCount()
+            ), latestRegistration.database());
             updateRun(runId, "failed", 100, "failed", safeMessage(failure), Instant.now(), null);
             if (failure instanceof RuntimeException runtimeException) {
                 throw runtimeException;
@@ -1289,25 +1419,6 @@ public class AnalysisService {
         return value.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("(^-|-$)", "");
     }
 
-    private List<Finding> buildFindings(List<Diagnostic> diagnostics) {
-        List<Finding> findings = new ArrayList<>();
-        for (int index = 0; index < diagnostics.size(); index++) {
-            Diagnostic diagnostic = diagnostics.get(index);
-            if (diagnostic.severity() == DiagnosticSeverity.INFO) {
-                continue;
-            }
-            findings.add(new Finding(
-                    "finding:" + index + ":" + diagnostic.code(),
-                    diagnostic.severity().name().toLowerCase(Locale.ROOT),
-                    "analysis",
-                    diagnostic.code().replace('_', ' '),
-                    diagnostic.message(),
-                    diagnostic.evidence() == null ? List.of() : List.of(diagnostic.evidence())
-            ));
-        }
-        return List.copyOf(findings);
-    }
-
     private void addUnsupportedDiagnostics(
             Set<String> unsupportedPaths,
             SourceAnalysisContext context,
@@ -1376,6 +1487,80 @@ public class AnalysisService {
         return Math.min(85, 10 + (int) Math.round((completed * 75.0) / Math.max(1, total)));
     }
 
+    private void checkCancellation(ActiveAnalysis active) {
+        if (active.cancellationRequested() || Thread.currentThread().isInterrupted()) {
+            throw new CancellationException("Analysis was cancelled.");
+        }
+    }
+
+    private void checkCompletionOwnership(ActiveAnalysis active) {
+        if (activeAnalyses.get(active.projectId()) != active || active.future().isDone()) {
+            throw new CancellationException("Analysis completion no longer owns the active run.");
+        }
+        checkCancellation(active);
+    }
+
+    private AnalysisRun markCancelled(String runId, String message) {
+        synchronized (activeAnalyses) {
+            AnalysisRun current = store.findRun(runId).orElse(null);
+            if (current == null) {
+                return null;
+            }
+            if ("cancelled".equals(current.status())) {
+                return current;
+            }
+            if (!isActiveRunStatus(current.status())) {
+                throw new IllegalStateException("The analysis run is no longer active.");
+            }
+            AnalysisRun cancelled = current.update(
+                    "cancelled",
+                    current.progress(),
+                    "cancelled",
+                    message,
+                    Instant.now(),
+                    current.snapshotId()
+            );
+            store.saveRun(cancelled);
+            store.findRegistration(current.projectId()).ifPresent(registration -> {
+                Project project = registration.project();
+                AnalysisSnapshot snapshot = store.findSnapshot(project.id()).orElse(null);
+                Project restored = snapshot == null
+                        ? project.withAnalysis(
+                                "not_analyzed",
+                                project.lastAnalyzedAt(),
+                                project.healthScore(),
+                                project.nodeCount(),
+                                project.relationCount()
+                        )
+                        : project.withAnalysis(
+                                snapshot.status().name().toLowerCase(Locale.ROOT),
+                                snapshot.generatedAt(),
+                                project.healthScore(),
+                                snapshot.nodes().size(),
+                                snapshot.edges().size()
+                        );
+                store.save(restored, registration.database());
+            });
+            return cancelled;
+        }
+    }
+
+    private AnalysisCommandView command(AnalysisRun run) {
+        return new AnalysisCommandView(
+                run.id(),
+                run.projectId(),
+                run.status(),
+                "/api/analysis-runs/" + run.id()
+        );
+    }
+
+    private int executorCapacity() {
+        if (executor instanceof org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor pool) {
+            return Math.max(1, pool.getMaxPoolSize());
+        }
+        return 1;
+    }
+
     private long elapsedMillis(long startNano) {
         return Math.max(0, (System.nanoTime() - startNano) / 1_000_000);
     }
@@ -1411,18 +1596,70 @@ public class AnalysisService {
             String snapshotId,
             AnalysisSnapshot snapshot
     ) {
-        AnalysisRun current = store.findRun(runId)
-                .orElseThrow(() -> new IllegalStateException("Analysis run disappeared."));
-        AnalysisRun updated = current.update(
-                status, progress, stage, message, completedAt, snapshotId
-        );
-        store.saveRun(snapshot == null ? updated : updated.withResult(snapshot));
+        synchronized (activeAnalyses) {
+            AnalysisRun current = store.findRun(runId)
+                    .orElseThrow(() -> new IllegalStateException("Analysis run disappeared."));
+            if (!isActiveRunStatus(current.status())) {
+                return;
+            }
+            AnalysisRun updated = current.update(
+                    status, progress, stage, message, completedAt, snapshotId
+            );
+            store.saveRun(snapshot == null ? updated : updated.withResult(snapshot));
+        }
     }
 
-    private record ActiveAnalysis(
-            String projectId,
-            String runId,
-            CompletableFuture<AnalysisSnapshot> future
-    ) {
+    private static boolean isActiveRunStatus(String status) {
+        return ACTIVE_RUN_STATUSES.contains(status);
+    }
+
+    private static final class ActiveAnalysis {
+        private final String projectId;
+        private final String runId;
+        private final CompletableFuture<AnalysisSnapshot> future;
+        private final AtomicBoolean cancellationRequested = new AtomicBoolean();
+        private volatile Future<?> task;
+
+        private ActiveAnalysis(
+                String projectId,
+                String runId,
+                CompletableFuture<AnalysisSnapshot> future
+        ) {
+            this.projectId = projectId;
+            this.runId = runId;
+            this.future = future;
+        }
+
+        private String projectId() {
+            return projectId;
+        }
+
+        private String runId() {
+            return runId;
+        }
+
+        private CompletableFuture<AnalysisSnapshot> future() {
+            return future;
+        }
+
+        private boolean cancellationRequested() {
+            return cancellationRequested.get();
+        }
+
+        private void attachTask(Future<?> submitted) {
+            task = submitted;
+            if (cancellationRequested()) {
+                submitted.cancel(true);
+            }
+        }
+
+        private void requestCancellation(String message) {
+            cancellationRequested.set(true);
+            Future<?> submitted = task;
+            if (submitted != null) {
+                submitted.cancel(true);
+            }
+            future.completeExceptionally(new CancellationException(message));
+        }
     }
 }

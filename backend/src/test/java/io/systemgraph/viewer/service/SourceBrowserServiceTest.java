@@ -14,6 +14,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 class SourceBrowserServiceTest {
     @TempDir
@@ -77,7 +78,8 @@ class SourceBrowserServiceTest {
                 new SourcePathPolicy(new AnalysisProperties(
                         List.of(root.toString()), 100, 4096, 10, ""
                 )),
-                sourceBrowserService
+                sourceBrowserService,
+                mock(DatabaseConnectionService.class)
         );
 
         var project = projectService.create(new CreateProjectRequest(

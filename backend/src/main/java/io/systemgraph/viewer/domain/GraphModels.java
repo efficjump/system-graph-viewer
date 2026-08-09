@@ -215,10 +215,29 @@ public final class GraphModels {
             String category,
             String title,
             String description,
-            List<Evidence> evidence
+            List<String> affectedNodeIds,
+            List<Evidence> evidence,
+            String recommendation
     ) {
+        public Finding(
+                String id,
+                String severity,
+                String category,
+                String title,
+                String description,
+                List<Evidence> evidence
+        ) {
+            this(id, severity, category, title, description, List.of(), evidence, null);
+        }
+
         public Finding {
+            affectedNodeIds = affectedNodeIds == null
+                    ? List.of()
+                    : affectedNodeIds.stream().filter(Objects::nonNull).distinct().toList();
             evidence = evidence == null ? List.of() : List.copyOf(evidence);
+            recommendation = recommendation == null || recommendation.isBlank()
+                    ? null
+                    : recommendation.strip();
         }
     }
 

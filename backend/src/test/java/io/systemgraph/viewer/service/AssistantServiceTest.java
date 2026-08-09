@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -67,7 +68,8 @@ class AssistantServiceTest {
         projectService = new ProjectService(
                 store,
                 pathPolicy,
-                new SourceBrowserService(pathPolicy)
+                new SourceBrowserService(pathPolicy),
+                mock(DatabaseConnectionService.class)
         );
         project = projectService.create(new CreateProjectRequest(
                 "assistant",

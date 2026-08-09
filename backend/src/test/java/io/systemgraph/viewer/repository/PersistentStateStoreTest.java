@@ -10,9 +10,15 @@ import io.systemgraph.viewer.domain.AnalysisCacheModels.SourceManifest;
 import io.systemgraph.viewer.domain.GraphModels.AnalysisSnapshot;
 import io.systemgraph.viewer.domain.GraphModels.AnalysisStatus;
 import io.systemgraph.viewer.domain.GraphModels.Coverage;
+import io.systemgraph.viewer.domain.FindingReviewModels.FindingReview;
+import io.systemgraph.viewer.domain.FindingReviewModels.FindingReviewState;
+import io.systemgraph.viewer.domain.FindingReviewModels.FindingReviewStatus;
 import io.systemgraph.viewer.domain.ProjectModels.AnalysisRun;
 import io.systemgraph.viewer.domain.ProjectModels.DatabaseInput;
 import io.systemgraph.viewer.domain.ProjectModels.Project;
+import io.systemgraph.viewer.domain.RelationReviewModels.RelationReview;
+import io.systemgraph.viewer.domain.RelationReviewModels.RelationReviewDecision;
+import io.systemgraph.viewer.domain.RelationReviewModels.RelationReviewState;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -155,6 +161,95 @@ class PersistentStateStoreTest {
         ProjectStore restoredAgain = new ProjectStore(new PersistentStateStore(mapper, properties));
         assertThat(restoredAgain.findRun("interrupted-run").orElseThrow().completedAt())
                 .isEqualTo(recovered.completedAt());
+    }
+
+    @Test
+    void persistentProjectStoreDoesNotRetainASecondAnalyzerCacheCopy() {
+        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        StateProperties properties = new StateProperties(
+                true,
+                stateDirectory.toString(),
+                true,
+                2,
+                8_000_000
+        );
+        PersistentStateStore files = new PersistentStateStore(mapper, properties);
+        ProjectStore store = new ProjectStore(files);
+        Project project = project("cache-boundary");
+        store.save(project, null);
+        AnalysisCacheState first = cache(project.id(), project.sourcePath());
+        store.saveAnalysisCache(first);
+        assertThat(store.findAnalysisCache(project.id())).contains(first);
+
+        AnalysisCacheState refreshed = new AnalysisCacheState(
+                PersistentStateStore.SCHEMA_VERSION,
+                project.id(),
+                project.sourcePath(),
+                new SourceManifest("refreshed-manifest", Map.of()),
+                Map.of(),
+                Instant.parse("2026-08-02T00:00:00Z")
+        );
+        files.saveAnalysisCache(refreshed);
+
+        assertThat(store.findAnalysisCache(project.id())).contains(refreshed);
+    }
+
+    @Test
+    void restoresFindingAndRelationReviewDecisionsFromLocalState() {
+        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        StateProperties properties = new StateProperties(
+                true,
+                stateDirectory.toString(),
+                true,
+                2,
+                8_000_000
+        );
+        ProjectStore first = new ProjectStore(new PersistentStateStore(mapper, properties));
+        Project project = project("review-project");
+        first.save(project, null);
+        Instant updatedAt = Instant.parse("2026-08-09T12:00:00Z");
+        Instant expiresAt = updatedAt.plusSeconds(86_400);
+        first.saveFindingReviews(new FindingReviewState(
+                PersistentStateStore.SCHEMA_VERSION,
+                project.id(),
+                Map.of("finding:cycle", new FindingReview(
+                        "finding:cycle",
+                        FindingReviewStatus.SUPPRESSED,
+                        "Accepted during migration.",
+                        updatedAt,
+                        expiresAt
+                ))
+        ));
+        first.saveRelationReviews(new RelationReviewState(
+                PersistentStateStore.SCHEMA_VERSION,
+                project.id(),
+                Map.of("edge:inferred", new RelationReview(
+                        "edge:inferred",
+                        RelationReviewDecision.CONFIRMED,
+                        "Verified against the schema owner.",
+                        updatedAt,
+                        null
+                ))
+        ));
+
+        ProjectStore restored = new ProjectStore(new PersistentStateStore(mapper, properties));
+
+        assertThat(restored.findFindingReviews(project.id()).orElseThrow().reviews())
+                .containsEntry("finding:cycle", new FindingReview(
+                        "finding:cycle",
+                        FindingReviewStatus.SUPPRESSED,
+                        "Accepted during migration.",
+                        updatedAt,
+                        expiresAt
+                ));
+        assertThat(restored.findRelationReviews(project.id()).orElseThrow().reviews())
+                .containsEntry("edge:inferred", new RelationReview(
+                        "edge:inferred",
+                        RelationReviewDecision.CONFIRMED,
+                        "Verified against the schema owner.",
+                        updatedAt,
+                        null
+                ));
     }
 
     private Project project(String id) {

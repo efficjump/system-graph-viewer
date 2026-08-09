@@ -1,7 +1,9 @@
 export type EntityId = string
 export type Derivation = 'DECLARED' | 'STATIC' | 'INFERRED' | (string & {})
 export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info'
-export type AnalysisStatus = 'queued' | 'running' | 'completed' | 'partial' | 'unsupported' | 'failed'
+export type AnalysisStatus = 'queued' | 'running' | 'completed' | 'partial' | 'unsupported' | 'failed' | 'cancelled'
+export type FindingReviewStatus = 'open' | 'acknowledged' | 'resolved' | 'suppressed'
+export type RelationReviewDecision = 'default' | 'confirmed' | 'hidden' | 'on_hold'
 
 export interface Evidence {
   id: EntityId
@@ -103,6 +105,12 @@ export interface SystemEdge {
   confidence: number
   evidence: Evidence[]
   metadata?: Record<string, string | number | boolean | null>
+  reviewDecision?: RelationReviewDecision
+  reviewStoredDecision?: RelationReviewDecision
+  reviewNote?: string
+  reviewedAt?: string
+  reviewExpiresAt?: string
+  reviewExpired?: boolean
 }
 
 export interface GraphBounds {
@@ -254,10 +262,58 @@ export interface Finding {
   category: string
   title: string
   summary: string
-  status: 'open' | 'acknowledged' | 'resolved'
+  status: FindingReviewStatus
   affectedNodeIds: EntityId[]
   evidence: Evidence[]
   recommendation?: string
+  reviewStatus?: FindingReviewStatus
+  reviewNote?: string
+  reviewedAt?: string
+  reviewExpiresAt?: string
+  reviewExpired?: boolean
+}
+
+export interface FindingReview {
+  findingId: EntityId
+  status: FindingReviewStatus
+  effectiveStatus?: FindingReviewStatus
+  note?: string
+  updatedAt?: string
+  expiresAt?: string
+  expired?: boolean
+}
+
+export interface FindingReviewInput {
+  status: FindingReviewStatus
+  note?: string
+  expiresAt?: string | null
+}
+
+export interface RelationReview {
+  relationId: EntityId
+  sourceNodeId: EntityId
+  targetNodeId: EntityId
+  kind: string
+  derivation: Derivation
+  confidence: number
+  decision: RelationReviewDecision
+  storedDecision?: RelationReviewDecision
+  note?: string
+  updatedAt?: string
+  expiresAt?: string
+  expired?: boolean
+  evidence: Evidence[]
+}
+
+export interface RelationReviewResponse {
+  projectId: EntityId
+  relations: RelationReview[]
+}
+
+export interface RelationReviewInput {
+  decision: RelationReviewDecision
+  note?: string
+  expiresAt?: string | null
 }
 
 export interface AnalysisRun {
@@ -273,6 +329,55 @@ export interface AnalysisRun {
   analyzers?: AnalyzerExecution[]
   diagnostics: Diagnostic[]
   timingsMillis?: Record<string, number>
+}
+
+export type StructuralChangeType = 'ADDED' | 'REMOVED' | 'MODIFIED' | (string & {})
+
+export interface AnalysisSnapshotReference {
+  id: EntityId
+  generatedAt: string
+  status: AnalysisStatus | (string & {})
+}
+
+export interface StructuralChangeSummary {
+  total: number
+  added: number
+  removed: number
+  modified: number
+  byEntityType: Record<string, StructuralChangeCounts>
+}
+
+export interface StructuralChangeCounts {
+  total: number
+  added: number
+  removed: number
+  modified: number
+}
+
+export interface StructuralChange {
+  id: EntityId
+  entityType: string
+  entityId: EntityId
+  changeType: StructuralChangeType
+  title: string
+  detail: string
+  changedFields: string[]
+  before?: Record<string, unknown> | null
+  after?: Record<string, unknown> | null
+  beforeEvidence: Evidence[]
+  afterEvidence: Evidence[]
+  affectedNodeIds: EntityId[]
+}
+
+export interface ChangeReviewResponse {
+  projectId: EntityId
+  comparable: boolean
+  message?: string
+  base?: AnalysisSnapshotReference | null
+  target?: AnalysisSnapshotReference | null
+  availableSnapshots: AnalysisSnapshotReference[]
+  summary: StructuralChangeSummary
+  changes: StructuralChange[]
 }
 
 export interface AnalyzerExecution {
@@ -333,6 +438,109 @@ export interface WorkspaceSnapshot {
   coverage: CoverageMetric[]
   diagnostics: Diagnostic[]
   generatedAt: string
+  partial?: boolean
+}
+
+export type ConnectionHealthStatus = 'healthy' | 'degraded' | 'unavailable' | 'unknown' | (string & {})
+
+export interface SystemHealthComponent {
+  status: ConnectionHealthStatus
+  message?: string
+  details?: string | Record<string, unknown>
+  latencyMillis?: number
+  configured?: boolean
+  available?: boolean
+  [key: string]: unknown
+}
+
+export interface SystemHealth {
+  status: ConnectionHealthStatus
+  checkedAt?: string
+  api?: SystemHealthComponent
+  database?: SystemHealthComponent
+  assistant?: SystemHealthComponent
+  analysis?: SystemHealthComponent
+  [key: string]: unknown
+}
+
+export interface DatabaseSettingsInput {
+  jdbcUrl: string
+  username?: string
+  password?: string
+  schema?: string
+}
+
+export interface ProjectSettingsInput {
+  name?: string
+  description?: string
+  analyzers?: string[]
+  database?: DatabaseSettingsInput | null
+  removeDatabase?: boolean
+}
+
+export interface ProjectAnalyzerSetting {
+  id: string
+  name: string
+  category: string
+  enabled: boolean
+}
+
+export interface ProjectSettings {
+  project: Project
+  analyzers: ProjectAnalyzerSetting[]
+  database: {
+    configured: boolean
+    driver?: string
+    schema?: string
+  }
+}
+
+export interface ConnectionTestResult {
+  connected: boolean
+  product?: string
+  driver?: string
+  version?: string
+  readOnly?: boolean
+  schema?: string
+  message?: string
+  latencyMillis?: number
+}
+
+export interface ProjectFreshness {
+  projectId?: EntityId
+  status: 'fresh' | 'stale' | 'unknown' | 'analyzing' | (string & {})
+  checkedAt?: string
+  lastAnalyzedAt?: string
+  analyzedFingerprint?: string
+  currentFingerprint?: string
+  totalFiles?: number
+  changedCount?: number
+  addedPaths?: string[]
+  modifiedPaths?: string[]
+  deletedPaths?: string[]
+  analysisRequired?: boolean
+  [key: string]: unknown
+}
+
+export interface AnalysisQueueItem {
+  runId: EntityId
+  projectId: EntityId
+  projectName?: string
+  status: string
+  progress?: number
+  stage?: string
+  startedAt?: string
+  position?: number
+  cancellable?: boolean
+  message?: string
+}
+
+export interface AnalysisQueue {
+  generatedAt?: string
+  capacity?: number
+  items: AnalysisQueueItem[]
+  activeCount?: number
+  queuedCount?: number
 }
 
 export interface ProjectCreateInput {

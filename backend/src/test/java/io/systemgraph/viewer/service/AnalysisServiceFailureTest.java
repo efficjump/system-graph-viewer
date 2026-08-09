@@ -10,6 +10,8 @@ import io.systemgraph.viewer.config.AnalysisProperties;
 import io.systemgraph.viewer.domain.ProjectModels.AnalysisRun;
 import io.systemgraph.viewer.domain.ProjectModels.Project;
 import io.systemgraph.viewer.repository.ProjectStore;
+import io.systemgraph.viewer.finding.FindingEngine;
+import io.systemgraph.viewer.config.FindingProperties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.task.SyncTaskExecutor;
@@ -88,6 +90,7 @@ class AnalysisServiceFailureTest {
                 new SourcePathPolicy(properties),
                 new SourceManifestService(),
                 mock(RuntimeEvidenceService.class),
+                new FindingEngine(List.of(), FindingProperties.defaults()),
                 List.of(failingAnalyzer),
                 List.of(),
                 new TaskExecutorAdapter(new SyncTaskExecutor())

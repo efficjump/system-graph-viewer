@@ -2,7 +2,11 @@ package io.systemgraph.viewer;
 
 import io.systemgraph.viewer.config.AnalysisProperties;
 import io.systemgraph.viewer.config.AssistantProperties;
+import io.systemgraph.viewer.config.ChangeReviewProperties;
+import io.systemgraph.viewer.config.DatabaseConnectionProperties;
 import io.systemgraph.viewer.config.FlowSemanticProperties;
+import io.systemgraph.viewer.config.FindingProperties;
+import io.systemgraph.viewer.config.IntelligenceProperties;
 import io.systemgraph.viewer.config.QueryGenerationProperties;
 import io.systemgraph.viewer.config.StateProperties;
 import io.systemgraph.viewer.config.RuntimeEvidenceProperties;
@@ -15,6 +19,10 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 @EnableConfigurationProperties({
         AnalysisProperties.class,
         AssistantProperties.class,
+        ChangeReviewProperties.class,
+        DatabaseConnectionProperties.class,
+        FindingProperties.class,
+        IntelligenceProperties.class,
         FlowSemanticProperties.class,
         QueryGenerationProperties.class,
         StateProperties.class,

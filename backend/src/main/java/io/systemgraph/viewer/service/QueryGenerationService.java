@@ -464,7 +464,7 @@ public class QueryGenerationService {
         if (result.isEmpty()) {
             throw new GeneratedQueryException("생성 결과에 검증 가능한 테이블 참조가 없습니다.");
         }
-        return Map.copyOf(result);
+        return java.util.Collections.unmodifiableMap(new LinkedHashMap<>(result));
     }
 
     private Map<String, List<String>> declaredColumns(
@@ -500,7 +500,7 @@ public class QueryGenerationService {
         }
         Map<String, List<String>> immutable = new LinkedHashMap<>();
         result.forEach((ref, columns) -> immutable.put(ref, List.copyOf(columns)));
-        return Map.copyOf(immutable);
+        return java.util.Collections.unmodifiableMap(new LinkedHashMap<>(immutable));
     }
 
     private void validateSql(String sql, String statementType, String mode) {
